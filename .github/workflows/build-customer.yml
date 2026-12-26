@@ -1,129 +1,75 @@
-name: Build Customer App
+name: Build Otlob APK - Auto Fix
+
 on:
   workflow_dispatch:
+
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-      - name: Setup Node.js
+
+      - name: Find App Folder
+        run: |
+          if [ -f "OtlobCustomer/android/app/build.gradle" ]; then echo "APP_DIR=OtlobCustomer" >> $GITHUB_ENV
+          elif [ -f "android/app/build.gradle" ]; then echo "APP_DIR=." >> $GITHUB_ENV
+          else APP=$(find . -maxdepth 4 -name "build.gradle" -path "*/android/app/*" | head -1 | xargs dirname | xargs dirname | xargs dirname); echo "APP_DIR=$APP" >> $GITHUB_ENV; fi
+          echo "APP_DIR is $APP_DIR"
+
+      - name: Setup Node 20
         uses: actions/setup-node@v4
         with:
-          node-version: 18
-      - name: Setup Java
+          node-version: 20
+
+      - name: Setup JDK 17
         uses: actions/setup-java@v4
         with:
-          distribution: 'temurin'
-          java-version: '17'
-      - name: Unzip project
-        run: |
-          ZIP_FILE=$(find . -maxdepth 2 -name "*.zip" | grep -i native | head -n 1)
-          unzip -o "$ZIP_FILE" -d project
-      - name: Find Customer app
-        run: |
-          GRADLEW=$(find project -name "gradlew" | grep -v "Driver" | grep -v "Merchant" | head -n 1)
-          ANDROID_DIR=$(dirname "$GRADLEW")
-          APP_DIR=$(dirname "$ANDROID_DIR")
-          echo "APP_DIR=$APP_DIR" >> $GITHUB_ENV
-      - name: Install Libraries - Official Match
+          distribution: temurin
+          java-version: 17
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Rename App to اطلب - otlob
         run: |
           cd "$APP_DIR"
-          RN_VERSION=$(node -p "require('./package.json').dependencies['react-native']" | grep -oE "[0-9]+\.[0-9]+")
-          echo "RN: $RN_VERSION"
-          if [ -f package-lock.json ]; then npm ci --legacy-peer-deps; else npm install --legacy-peer-deps; fi
-          case "$RN_VERSION" in
-            "0.74") SCREENS="3.31.1"; SAFE="4.10.1" ;;
-            "0.75") SCREENS="3.34.0"; SAFE="4.11.0" ;;
-            "0.76") SCREENS="4.0.0"; SAFE="4.12.0" ;;
-            "0.77") SCREENS="4.6.0"; SAFE="4.14.0" ;;
-            "0.78") SCREENS="4.10.0"; SAFE="4.14.0" ;;
-            "0.79") SCREENS="4.11.1"; SAFE="4.14.0" ;;
-            *) SCREENS="4.11.1"; SAFE="4.14.0" ;;
-          esac
-          npm install react-native-screens@$SCREENS react-native-safe-area-context@$SAFE @react-native-async-storage/async-storage@1.21.0 --legacy-peer-deps
-      - name: Set Icon + Name اطلب - otlob - SAFE
-        run: |
-          pip install Pillow
-          LOGO=$(find . -maxdepth 2 \( -name "logo.png" -o -name "logo.jpg" -o -name "IMG-*.jpg" -o -name "*.png" \) | grep -v project | head -n 1)
-          cp "$LOGO" "$APP_DIR/logo.png" || true
-          cd "$APP_DIR"
-          python3 -c "
-          from PIL import Image
-          import pathlib
-          img = Image.open('logo.png').convert('RGBA')
-          bg = Image.new('RGBA', img.size, (255,255,255,255))
-          img = Image.alpha_composite(bg, img).convert('RGB')
-          sizes = {'mipmap-mdpi':48, 'mipmap-hdpi':72, 'mipmap-xhdpi':96, 'mipmap-xxhdpi':144, 'mipmap-xxxhdpi':192}
-          for folder, size in sizes.items():
-              for res in pathlib.Path('android/app/src/main/res').glob(folder+'*'):
-                  img.resize((size, size)).save(res / 'ic_launcher.png')
-                  img.resize((size, size)).save(res / 'ic_launcher_round.png')
-          print('Icon Done')
-          "
-          # تعديل الاسم بدون مسح باقي الأسطر - هذا هو الإصلاح حق BUILD FAILED
-          python3 -c "
-          import re, pathlib
-          p = pathlib.Path('android/app/src/main/res/values/strings.xml')
-          text = p.read_text() if p.exists() else '<resources></resources>'
-          if 'app_name' in text:
-              text = re.sub(r'<string name=\"app_name\">[^<]*</string>', '<string name=\"app_name\">اطلب - otlob</string>', text)
-          else:
-              text = text.replace('</resources>', '    <string name=\"app_name\">اطلب - otlob</string>\n</resources>')
-          p.write_text(text)
-          print('strings.xml:', text)
-          "
-      - name: FIX White Screen + FIX Build Failed - SUPPORT LOG
-        run: |
-          cd "$APP_DIR"
-          echo "=== SUPPORT: App Entry ==="
-          cat index.js | head -n 20
-          cat app.json
-          echo "=== SUPPORT: MainActivity ==="
-          cat $(find android -name "MainActivity.kt" | head -n 1)
-          echo "=== FIX 1: Remove Manual BuildConfig ==="
-          find android -name "BuildConfig.kt" -delete || true
-          echo "=== FIX 2: Fix Component Name ==="
-          python3 -c "
-          import json, re, pathlib
-          app_name = json.load(open('app.json'))['name']
-          for p in pathlib.Path('android').rglob('MainActivity.kt'):
-              text = p.read_text()
-              text = re.sub(r'getMainComponentName\(\)[^{=]*[=\{][^\"\n]*\"[^\"]*\"', f'getMainComponentName(): String = \"{app_name}\"', text)
-              p.write_text(text)
-              print('Fixed to:', app_name)
-          "
-          echo "=== FIX 3: google-services - DO NOT DELETE IF JSON EXISTS ==="
-          if [ -f "android/app/google-services.json" ]; then
-            echo "FOUND - Keeping plugin, NOT deleting (this was causing BUILD FAILED)"
-          else
-            echo "NOT FOUND - Safe remove only plugin line"
-            find android -name "build.gradle*" -exec sed -i "/com.google.gms.google-services/d" {} \; || true
+          # 1. اسم التطبيق في الاندرويد
+          if [ -f "android/app/src/main/res/values/strings.xml" ]; then
+            sed -i 's|<string name="app_name">.*</string>|<string name="app_name">اطلب - otlob</string>|' android/app/src/main/res/values/strings.xml
+            cat android/app/src/main/res/values/strings.xml
           fi
-          echo "=== FIX 4: .env - Cause of White Screen ==="
-          echo "--- What vars does app need? ---"
-          grep -rhoE "API_URL|BASE_URL|EXPO_PUBLIC_[A-Z_]+|Config\.[A-Z_]+" --include="*.ts" --include="*.tsx" --include="*.js" App.tsx src/ 2>/dev/null | sort -u | head -n 20 || true
-          if [ ! -f ".env" ]; then
-            echo "Creating .env - Change API_URL to your real server after test"
-            cat > .env <<EOF
-          API_URL=https://api.otlob.com
-          BASE_URL=https://api.otlob.com
-          EXPO_PUBLIC_API_URL=https://api.otlob.com
-          EOF
-            cat .env
-          else
-            echo ".env EXISTS"
-            cat .env | head -n 20
+          # 2. اسم التطبيق في app.json
+          if [ -f "app.json" ]; then
+            sed -i 's/"displayName": ".*"/"displayName": "اطلب - otlob"/' app.json || true
+            sed -i 's/"name": ".*"/"name": "اطلب - otlob"/' app.json || true
+            cat app.json | head -n 20
           fi
+          echo "Renamed to اطلب - otlob"
+
+      - name: Install JS Deps - Auto Fix
+        run: |
+          cd "$APP_DIR"
+          rm -rf node_modules
+          npm install --legacy-peer-deps || npm install --force
+
+      - name: Auto Fix Firebase + Env
+        run: |
+          cd "$APP_DIR"
+          if [ -f "android/app/google-services.json" ]; then echo "FOUND - Keeping"
+          else sed -i '/google-services/d' android/build.gradle || true; sed -i '/google-services/d' android/app/build.gradle || true; fi
+          if [ ! -f ".env" ]; then echo "API_URL=" > .env; fi
+          rm -rf android/app/build android/build
+          chmod +x android/gradlew
+
       - name: Build APK
         run: |
           cd "$APP_DIR/android"
-          chmod +x gradlew
-          rm -rf app/build generated build
-          ./gradlew clean
-          ./gradlew assembleDebug --no-build-cache --stacktrace
+          ./gradlew clean || true
+          ./gradlew assembleDebug --stacktrace || ./gradlew assembleDebug
+
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: OtlobCustomer-APK
+          name: اطلب-otlob-APK
           path: ${{ env.APP_DIR }}/android/app/build/outputs/apk/debug/*.apk
