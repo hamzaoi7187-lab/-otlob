@@ -27,12 +27,27 @@ jobs:
           APP_DIR=$(dirname "$ANDROID_DIR")
           echo "APP_DIR=$APP_DIR" >> $GITHUB_ENV
           echo "Found: $APP_DIR"
-      - name: Install with Compatible Screens Version
+      - name: Install Original Versions
         run: |
           cd "$APP_DIR"
-          npm install --legacy-peer-deps
-          echo "Installing compatible react-native-screens 3.34.0 for RN 0.74..."
-          npm install react-native-screens@3.34.0 --legacy-peer-deps
+          ls -lh package-lock.json || echo "No lock file"
+          if [ -f package-lock.json ]; then
+            npm ci --legacy-peer-deps
+          else
+            npm install --legacy-peer-deps
+          fi
+      - name: Fix BuildConfig for AGP 8
+        run: |
+          cd "$APP_DIR"
+          python3 -c "
+          import pathlib
+          p = pathlib.Path('android/app/build.gradle')
+          t = p.read_text()
+          if 'buildConfig' not in t:
+              t = t.replace('android {', 'android {\n    buildFeatures {\n        buildConfig = true\n    }', 1)
+              p.write_text(t)
+              print('buildConfig enabled')
+          "
       - name: Build APK
         run: |
           cd "$APP_DIR/android"
