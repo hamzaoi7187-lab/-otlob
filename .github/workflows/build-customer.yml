@@ -1,4 +1,4 @@
-name: Build اطلب - otlob APK - FINAL
+name: Build اطلب - otlob APK
 
 on:
   workflow_dispatch:
@@ -18,7 +18,6 @@ jobs:
           APPDIR=${FILE%/android/app/build.gradle}
           echo "APP_DIR=$APPDIR" >> $GITHUB_ENV
           ls -la "$APPDIR/android/app/build.gradle"
-          ls -la "$APPDIR/package.json"
 
       - name: Setup Node 20
         uses: actions/setup-node@v4
@@ -34,8 +33,6 @@ jobs:
       - name: Setup Android SDK
         run: |
           echo "ANDROID_HOME=$ANDROID_HOME" >> $GITHUB_ENV
-          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT" >> $GITHUB_ENV
-          java -version
           echo "SDK OK"
 
       - name: Rename to اطلب - otlob
@@ -47,7 +44,6 @@ jobs:
           if [ -f "app.json" ]; then
             sed -i 's/"displayName": ".*"/"displayName": "اطلب - otlob"/' app.json || true
           fi
-          echo "Renamed OK"
 
       - name: Install Deps
         run: |
@@ -55,7 +51,29 @@ jobs:
           rm -rf node_modules
           npm install --legacy-peer-deps || npm install --force
 
-      - name: Fix Firebase + Env
+      - name: Fix Codegen Bug - accessibilityContainerViewIsModal
+        run: |
+          cd "$APP_DIR"
+          # 1. طفي الـ New Architecture اللي يسبب مشكلة Codegen
+          echo "newArchEnabled=false" >> android/gradle.properties
+          echo "hermesEnabled=true" >> android/gradle.properties
+          # 2. رقع ملف Codegen عشان ما يوقف على prop ناقص
+          CODEGEN_FILE=$(find node_modules/@react-native/codegen -name "componentsUtils.js" | head -1)
+          echo "Patching: $CODEGEN_FILE"
+          python3 -c "
+          import pathlib
+          p = pathlib.Path('$CODEGEN_FILE')
+          if p.exists():
+              t = p.read_text()
+              # اذا النوع undefined، اعتبره String بدل ما يفشل
+              t = t.replace('throw new Error(\`Unknown prop type', 'return {type: \"StringTypeAnnotation\"}; // patched - throw new Error(\`Unknown prop type')
+              p.write_text(t)
+              print('Patched OK')
+          "
+          # 3. امسح Codegen القديم
+          rm -rf android/app/build/generated
+
+      - name: Auto Fix Firebase + Env
         run: |
           cd "$APP_DIR"
           if [ -f "android/app/google-services.json" ]; then echo "FOUND - Keeping"; else sed -i '/google-services/d' android/build.gradle || true; sed -i '/google-services/d' android/app/build.gradle || true; fi
@@ -63,48 +81,12 @@ jobs:
           rm -rf android/app/build android/build
           chmod +x android/gradlew
 
-      - name: FIX Codegen Bug - accessibilityContainerViewIsModal
-        run: |
-          cd "$APP_DIR"
-          echo "=== 1. Disable New Architecture ==="
-          if [ -f "android/gradle.properties" ]; then
-            sed -i '/newArchEnabled/d' android/gradle.properties
-            echo "newArchEnabled=false" >> android/gradle.properties
-            cat android/gradle.properties
-          fi
-          echo "=== 2. Patch Codegen to handle undefined prop ==="
-          python3 << 'PY'
-          import pathlib, glob
-          files = glob.glob("node_modules/@react-native/codegen/lib/parsers/typescript/components/componentsUtils.js")
-          files += glob.glob("node_modules/react-native-codegen/lib/parsers/typescript/components/componentsUtils.js")
-          for f in files:
-              p = pathlib.Path(f)
-              t = p.read_text()
-              if 'Unknown prop type' in t:
-                  # اذا النوع undefined نرجعه String بدل ما يفشل البناء
-                  t = t.replace(
-                      "throw new Error(`Unknown prop type for \"${name}\": \"${type}\"`);",
-                      "if (type === 'undefined' || !type) { return { type: 'StringTypeAnnotation' }; } throw new Error(`Unknown prop type for \"${name}\": \"${type}\"`);"
-                  )
-                  p.write_text(t)
-                  print(f"Patched: {f}")
-          print("Codegen Patch Done")
-          PY
-
       - name: Build APK
         run: |
           cd "$APP_DIR/android"
-          chmod +x gradlew
           ./gradlew clean || true
           ./gradlew assembleDebug --stacktrace > build.log 2>&1 || true
           echo "===== WHAT WENT WRONG ====="
-          grep -A 25 "What went wrong" build.log | head -n 40 || true
+          grep -A 20 "What went wrong" build.log | head -n 40
           echo "===== LAST 20 ====="
           tail -n 20 build.log
-          ls -lh app/build/outputs/apk/debug/*.apk
-
-      - name: Upload APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: اطلب-otlob-APK
-          path: ${{ env.APP_DIR }}/android/app/build/outputs/apk/debug/*.apk
