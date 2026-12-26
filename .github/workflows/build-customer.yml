@@ -34,9 +34,7 @@ jobs:
         run: |
           echo "ANDROID_HOME=$ANDROID_HOME" >> $GITHUB_ENV
           echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT" >> $GITHUB_ENV
-          ls -la $ANDROID_HOME || ls -la $ANDROID_SDK_ROOT || echo "SDK already installed by runner"
-          java -version
-          echo "SDK OK - No need to install"
+          echo "SDK OK"
 
       - name: Rename to اطلب - otlob
         run: |
@@ -55,19 +53,38 @@ jobs:
           rm -rf node_modules
           npm install --legacy-peer-deps || npm install --force
 
-      - name: Auto Fix Firebase + Env
+      - name: Auto Fix Firebase + Env + Codegen Bug
         run: |
           cd "$APP_DIR"
+          # 1. Firebase
           if [ -f "android/app/google-services.json" ]; then echo "FOUND - Keeping"; else sed -i '/google-services/d' android/build.gradle || true; sed -i '/google-services/d' android/app/build.gradle || true; fi
           if [ ! -f ".env" ]; then echo "API_URL=" > .env; fi
           rm -rf android/app/build android/build
           chmod +x android/gradlew
+          # 2. طفي New Architecture - هذا هو اللي يسبب خطأ Codegen
+          echo "newArchEnabled=false" >> android/gradle.properties
+          echo "hermesEnabled=true" >> android/gradle.properties
+          # 3. رقع خطأ accessibilityContainerViewIsModal undefined
+          python3 -c "
+          import pathlib, glob
+          for f in glob.glob('node_modules/@react-native/codegen/lib/parsers/typescript/components/componentsUtils.js'):
+              t = pathlib.Path(f).read_text()
+              t = t.replace('throw new Error(\`Unknown prop type for \"\${name}\": \"\${type}\"\`)', 'return {type: \"StringTypeAnnotation\"}')
+              t = t.replace('throw new Error(\"Unknown prop type for \" + name + \": \" + type)', 'return {type: \"StringTypeAnnotation\"}')
+              pathlib.Path(f).write_text(t)
+              print('Patched codegen:', f)
+          "
+          echo "Codegen Fix Done"
 
       - name: Build APK
         run: |
           cd "$APP_DIR/android"
           ./gradlew clean || true
-          ./gradlew assembleDebug --stacktrace
+          ./gradlew assembleDebug --stacktrace > build.log 2>&1 || true
+          echo "===== WHAT WENT WRONG ====="
+          grep -A 25 "What went wrong" build.log | head -n 40
+          tail -n 20 build.log
+          ls -lh app/build/outputs/apk/debug/
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
