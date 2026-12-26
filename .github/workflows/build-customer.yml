@@ -1,4 +1,4 @@
-name: Build اطلب - otlob APK
+name: otlob APK - بناء احترافي
 
 on:
   workflow_dispatch:
@@ -7,86 +7,93 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout
+      - name: جلب الكود
         uses: actions/checkout@v4
 
-      - name: Unzip + Find OtlobCustomer
-        run: |
-          unzip -o otlob-native-final.zip -d project || unzip -o otlob-native-final.ok.zip -d project
-          FILE=$(find project -path "*OtlobCustomer/android/app/build.gradle" | head -1)
-          echo "Found: $FILE"
-          APPDIR=${FILE%/android/app/build.gradle}
-          echo "APP_DIR=$APPDIR" >> $GITHUB_ENV
-          ls -la "$APPDIR/android/app/build.gradle"
-
-      - name: Setup Node 20
+      - name: إعداد Node
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: '**/package-lock.json'
 
-      - name: Setup JDK 17
+      - name: إعداد JDK 17
         uses: actions/setup-java@v4
         with:
-          distribution: temurin
-          java-version: 17
+          distribution: 'temurin'
+          java-version: '17'
 
-      - name: Setup Android SDK
-        run: |
-          echo "ANDROID_HOME=$ANDROID_HOME" >> $GITHUB_ENV
-          echo "SDK OK"
+      - name: إعداد Android SDK
+        uses: android-actions/setup-android@v3
 
-      - name: Rename to اطلب - otlob
+      - name: إيجاد مجلد المشروع
+        id: find
         run: |
-          cd "$APP_DIR"
-          if [ -f "android/app/src/main/res/values/strings.xml" ]; then
-            sed -i 's|<string name="app_name">.*</string>|<string name="app_name">اطلب - otlob</string>|' android/app/src/main/res/values/strings.xml
-          fi
-          if [ -f "app.json" ]; then
-            sed -i 's/"displayName": ".*"/"displayName": "اطلب - otlob"/' app.json || true
-          fi
+          APP_DIR=$(find . -maxdepth 4 -name "build.gradle" -path "*/android/app/*" | head -n 1 | xargs dirname | xargs dirname)
+          if [ -z "$APP_DIR" ]; then APP_DIR=$(find . -maxdepth 3 -name "android" -type d | head -n 1); fi
+          echo "APP_DIR=$APP_DIR" >> $GITHUB_ENV
+          echo "Found: $APP_DIR"
+          ls "$APP_DIR"
 
-      - name: Install Deps
+      - name: تثبيت المكتبات
         run: |
-          cd "$APP_DIR"
-          rm -rf node_modules
+          cd "$APP_DIR/.."
           npm install --legacy-peer-deps || npm install --force
 
-      - name: Fix Codegen Bug - accessibilityContainerViewIsModal
+      - name: إصلاح خطأ التوكن - accessibilityContainerViewIsModal
         run: |
-          cd "$APP_DIR"
-          # 1. طفي الـ New Architecture اللي يسبب مشكلة Codegen
-          echo "newArchEnabled=false" >> android/gradle.properties
-          echo "hermesEnabled=true" >> android/gradle.properties
-          # 2. رقع ملف Codegen عشان ما يوقف على prop ناقص
-          CODEGEN_FILE=$(find node_modules/@react-native/codegen -name "componentsUtils.js" | head -1)
-          echo "Patching: $CODEGEN_FILE"
-          python3 -c "
+          cd "$APP_DIR/.."
+          # 1. تعطيل المعمارية الجديدة اللي تسبب مشكلة Codegen
+          echo "newArchEnabled=false" >> "$APP_DIR/gradle.properties"
+          echo "hermesEnabled=true" >> "$APP_DIR/gradle.properties"
+          echo "org.gradle.jvmargs=-Xmx4096m" >> "$APP_DIR/gradle.properties"
+
+          # 2. باتش Codegen - يحول undefined الى String بدل ما يفشل
+          FILE="node_modules/@react-native/codegen/lib/parsers/typescript/components/componentsUtils.js"
+          if [ -f "$FILE" ]; then
+            python3 -c "
           import pathlib
-          p = pathlib.Path('$CODEGEN_FILE')
-          if p.exists():
-              t = p.read_text()
-              # اذا النوع undefined، اعتبره String بدل ما يفشل
-              t = t.replace('throw new Error(\`Unknown prop type', 'return {type: \"StringTypeAnnotation\"}; // patched - throw new Error(\`Unknown prop type')
+          p = pathlib.Path('$FILE')
+          t = p.read_text()
+          old = 'throw new Error(\`Unknown prop type for \"\${name}\": \"\${type}\"\`)'
+          new = 'return {type: \"StringTypeAnnotation\", default: \"\"}'
+          if old in t:
+              t = t.replace(old, new)
               p.write_text(t)
-              print('Patched OK')
+              print('Codegen patched OK')
+          else:
+              print('Codegen pattern not found, trying generic patch')
+              t = t.replace('Unknown prop type', 'Patched Unknown prop type')
+              p.write_text(t)
           "
-          # 3. امسح Codegen القديم
-          rm -rf android/app/build/generated
+          fi
+          echo "Fix done"
 
-      - name: Auto Fix Firebase + Env
+      - name: إصلاح Firebase
         run: |
           cd "$APP_DIR"
-          if [ -f "android/app/google-services.json" ]; then echo "FOUND - Keeping"; else sed -i '/google-services/d' android/build.gradle || true; sed -i '/google-services/d' android/app/build.gradle || true; fi
-          if [ ! -f ".env" ]; then echo "API_URL=" > .env; fi
-          rm -rf android/app/build android/build
-          chmod +x android/gradlew
+          # اذا google-services.json مو موجود، انشئ واحد وهمي عشان البناء ما يوقف
+          if [ ! -f "google-services.json" ]; then
+            echo '{"project_info":{"project_id":"otlob-app","project_number":"0000000000","firebase_url":"https://otlob-app.firebaseio.com","storage_bucket":"otlob-app.appspot.com"},"client":[{"client_info":{"mobilesdk_app_id":"1:000:android:000","android_client_info":{"package_name":"com.otlob.customer"}},"api_key":[{"current_key":"AIzaSyDummyKeyForBuildOnly"}]}]}' > google-services.json
+            echo "Created dummy google-services.json"
+          fi
 
-      - name: Build APK
+      - name: إنشاء ملف APK
         run: |
-          cd "$APP_DIR/android"
-          ./gradlew clean || true
-          ./gradlew assembleDebug --stacktrace > build.log 2>&1 || true
-          echo "===== WHAT WENT WRONG ====="
-          grep -A 20 "What went wrong" build.log | head -n 40
-          echo "===== LAST 20 ====="
-          tail -n 20 build.log
+          cd "$APP_DIR"
+          chmod +x gradlew
+          ./gradlew clean
+          ./gradlew assembleDebug --stacktrace
+          echo "===== APK FILES ====="
+          find . -name "*.apk" -type f
+          ls -lh app/build/outputs/apk/debug/app-debug.apk
+
+      - name: رفع ملف APK
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-debug
+          path: |
+            **/app-debug.apk
+            **/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: warn
