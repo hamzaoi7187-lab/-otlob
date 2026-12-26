@@ -10,7 +10,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 18
       - name: Setup Java
         uses: actions/setup-java@v4
         with:
@@ -22,7 +22,6 @@ jobs:
           echo "Zip found: $ZIP_FILE"
           unzip -o "$ZIP_FILE" -d project
           find project -name "gradlew" | head -n 20
-          find project -name "package.json" | head -n 20
       - name: Find Customer app
         run: |
           GRADLEW=$(find project -name "gradlew" | grep -v "Driver" | grep -v "Merchant" | head -n 1)
@@ -35,10 +34,10 @@ jobs:
       - name: Install and Build APK
         run: |
           cd "$APP_DIR"
-          npm install
-          npx cap sync android || true
+          npm install --legacy-peer-deps
           cd android
           chmod +x gradlew
+          ./gradlew clean
           ./gradlew assembleDebug
       - name: Upload APK
         uses: actions/upload-artifact@v4
