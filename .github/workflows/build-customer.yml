@@ -26,45 +26,50 @@ jobs:
           ANDROID_DIR=$(dirname "$GRADLEW")
           APP_DIR=$(dirname "$ANDROID_DIR")
           echo "APP_DIR=$APP_DIR" >> $GITHUB_ENV
-          echo "Found: $APP_DIR"
-      - name: Install Libraries - GUARANTEED FIX
+      - name: Install Libraries - FINAL NO FAIL
         run: |
           cd "$APP_DIR"
-          rm -rf node_modules
-          if [ -f package-lock.json ]; then
-            npm ci --legacy-peer-deps
-          else
-            npm install --legacy-peer-deps
-          fi
-          # الحل المضمون: نحذف Codegen من المكتبات اللي تكسر البناء
+          RN_VERSION=$(node -p "require('./package.json').dependencies['react-native']" | grep -oE "[0-9]+\.[0-9]+")
+          echo "Detected RN: $RN_VERSION"
+          if [ -f package-lock.json ]; then npm ci --legacy-peer-deps; else npm install --legacy-peer-deps; fi
+          case "$RN_VERSION" in
+            "0.74") SCREENS="3.31.1"; SAFE="4.10.1" ;;
+            "0.75") SCREENS="3.34.0"; SAFE="4.11.0" ;;
+            "0.76") SCREENS="4.0.0"; SAFE="4.12.0" ;;
+            "0.77") SCREENS="4.6.0"; SAFE="4.14.0" ;;
+            "0.78") SCREENS="4.10.0"; SAFE="4.14.0" ;;
+            "0.79") SCREENS="4.11.1"; SAFE="4.14.0" ;;
+            *) SCREENS="4.11.1"; SAFE="4.14.0" ;;
+          esac
+          echo "Installing OFFICIAL: screens@$SCREENS safe@$SAFE"
+          npm install react-native-screens@$SCREENS react-native-safe-area-context@$SAFE @react-native-async-storage/async-storage@1.21.0 --legacy-peer-deps
+          echo "=== FINAL SAFETY: Disable Codegen for screens ==="
           node -e "
           const fs=require('fs');
-          const files=['node_modules/react-native-screens/package.json','node_modules/react-native-safe-area-context/package.json'];
-          files.forEach(p=>{
+          ['node_modules/react-native-screens/package.json','node_modules/react-native-safe-area-context/package.json'].forEach(p=>{
             try{
-              let j=JSON.parse(fs.readFileSync(p,'utf8'));
+              let j=JSON.parse(fs.readFileSync(p));
               delete j.codegenConfig;
               fs.writeFileSync(p, JSON.stringify(j,null,2));
-              console.log('Patched - Codegen OFF:', p);
-            }catch(e){ console.log('Skip',p,e.message) }
+              console.log('Patched - codegen disabled for:', p);
+            }catch(e){ console.log('Skip', p); }
           });
           "
-          # نطفي New Architecture نهائيا
+          echo "=== Disable New Arch ==="
           echo "newArchEnabled=false" >> android/gradle.properties
           echo "hermesEnabled=true" >> android/gradle.properties
           cat android/gradle.properties | grep -i arch || true
-      - name: Set App Icon From Any Image
+      - name: Set App Icon
         run: |
           pip install Pillow
           LOGO=$(find . -maxdepth 2 \( -name "logo.png" -o -name "logo.jpg" -o -name "IMG-*.jpg" -o -name "*.png" \) | grep -v project | head -n 1)
-          echo "Logo Found: $LOGO"
-          cp "$LOGO" "$APP_DIR/logo.png" || cp "$LOGO" "$APP_DIR/logo.jpg" || true
+          echo "Logo: $LOGO"
+          cp "$LOGO" "$APP_DIR/logo.png" || true
           cd "$APP_DIR"
           python3 -c "
           from PIL import Image
           import pathlib
-          logo = 'logo.png' if pathlib.Path('logo.png').exists() else 'logo.jpg'
-          img = Image.open(logo).convert('RGBA')
+          img = Image.open('logo.png').convert('RGBA')
           bg = Image.new('RGBA', img.size, (255,255,255,255))
           img = Image.alpha_composite(bg, img).convert('RGB')
           sizes = {'mipmap-mdpi':48, 'mipmap-hdpi':72, 'mipmap-xhdpi':96, 'mipmap-xxhdpi':144, 'mipmap-xxxhdpi':192}
@@ -114,9 +119,9 @@ jobs:
         run: |
           cd "$APP_DIR/android"
           chmod +x gradlew
-          rm -rf app/build/generated build/generated
+          rm -rf app/build generated build .gradle
           ./gradlew clean
-          ./gradlew assembleDebug --no-build-cache
+          ./gradlew assembleDebug --no-build-cache --stacktrace
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
