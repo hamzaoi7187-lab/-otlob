@@ -36,13 +36,11 @@ jobs:
             npm install --legacy-peer-deps
           fi
           npm install react-native-screens@3.34.0 --legacy-peer-deps
-      - name: Create Missing BuildConfig File
+      - name: Create Complete BuildConfig File
         run: |
           cd "$APP_DIR"
           MAIN_FILE=$(find android -name "MainApplication.kt" | head -n 1)
-          echo "Main file: $MAIN_FILE"
           PKG=$(grep "^package " "$MAIN_FILE" | awk '{print $2}' | tr -d ';')
-          echo "Package: $PKG"
           DIR=$(dirname "$MAIN_FILE")
           cat > "$DIR/BuildConfig.kt" <<EOF
           package $PKG
@@ -52,6 +50,14 @@ jobs:
               const val BUILD_TYPE = "debug"
               const val VERSION_CODE = 1
               const val VERSION_NAME = "1.0"
+              const val IS_NEW_ARCHITECTURE_ENABLED = false
+              const val IS_HERMES_ENABLED = true
+              const val IS_FABRIC_ENABLED = false
+              const val IS_REACT_NATIVE_NEW_ARCHITECTURE_ENABLED = false
+              const val HERMES_ENABLED = true
+              const val NEW_ARCH_ENABLED = false
+              const val IS_NEW_ARCHITECTURE = false
+              const val USE_HERMES = true
           }
           EOF
           cat "$DIR/BuildConfig.kt"
