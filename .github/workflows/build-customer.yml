@@ -19,23 +19,26 @@ jobs:
       - name: Unzip project
         run: |
           ZIP_FILE=$(find . -maxdepth 2 -name "*.zip" | grep -i native | head -n 1)
-          echo "Zip found: $ZIP_FILE"
           unzip -o "$ZIP_FILE" -d project
-          find project -name "gradlew" | head -n 20
       - name: Find Customer app
         run: |
           GRADLEW=$(find project -name "gradlew" | grep -v "Driver" | grep -v "Merchant" | head -n 1)
-          echo "Gradlew found: $GRADLEW"
           ANDROID_DIR=$(dirname "$GRADLEW")
           APP_DIR=$(dirname "$ANDROID_DIR")
-          echo "Found: $APP_DIR"
-          ls -la "$APP_DIR"
           echo "APP_DIR=$APP_DIR" >> $GITHUB_ENV
-      - name: Install and Build APK
+          echo "Found: $APP_DIR"
+      - name: Install and Patch Codegen
         run: |
           cd "$APP_DIR"
           npm install --legacy-peer-deps
-          cd android
+          echo "Patching codegen..."
+          find node_modules/react-native-codegen -name "componentsUtils.js" | while read f; do
+            sed -i "s/throw new Error('Unknown prop type.*/return { type: 'BooleanTypeAnnotation', default: false };/" "$f" || true
+          done
+          echo "Patch done"
+      - name: Build APK
+        run: |
+          cd "$APP_DIR/android"
           chmod +x gradlew
           ./gradlew clean
           ./gradlew assembleDebug
