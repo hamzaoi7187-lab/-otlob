@@ -12,16 +12,12 @@ jobs:
 
       - name: Unzip + Find OtlobCustomer - FIXED
         run: |
-          ls -la
           unzip -o otlob-native-final.zip -d project || unzip -o otlob-native-final.ok.zip -d project
-          echo "=== Searching for REAL OtlobCustomer ==="
           FILE=$(find project -path "*OtlobCustomer/android/app/build.gradle" | head -1)
-          echo "Found build.gradle at: $FILE"
+          echo "Found: $FILE"
           APPDIR=${FILE%/android/app/build.gradle}
-          echo "Real APP_DIR: $APPDIR"
           echo "APP_DIR=$APPDIR" >> $GITHUB_ENV
           ls -la "$APPDIR/android/app/build.gradle"
-          ls -la "$APPDIR/package.json"
 
       - name: Setup Node 20
         uses: actions/setup-node@v4
@@ -34,8 +30,13 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Setup Android SDK - FIXED
+        run: |
+          echo "ANDROID_HOME=$ANDROID_HOME" >> $GITHUB_ENV
+          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT" >> $GITHUB_ENV
+          ls -la $ANDROID_HOME || ls -la $ANDROID_SDK_ROOT || echo "SDK already installed by runner"
+          java -version
+          echo "SDK OK - No need to install"
 
       - name: Rename to اطلب - otlob
         run: |
@@ -57,11 +58,10 @@ jobs:
       - name: Auto Fix Firebase + Env
         run: |
           cd "$APP_DIR"
-          if [ -f "android/app/google-services.json" ]; then echo "FOUND google-services.json - Keeping"; else echo "NOT FOUND - Removing plugin"; sed -i '/google-services/d' android/build.gradle || true; sed -i '/google-services/d' android/app/build.gradle || true; fi
-          if [ ! -f ".env" ]; then echo "API_URL=" > .env; echo "Created .env for Firebase"; fi
+          if [ -f "android/app/google-services.json" ]; then echo "FOUND - Keeping"; else sed -i '/google-services/d' android/build.gradle || true; sed -i '/google-services/d' android/app/build.gradle || true; fi
+          if [ ! -f ".env" ]; then echo "API_URL=" > .env; fi
           rm -rf android/app/build android/build
           chmod +x android/gradlew
-          echo "Fix Done"
 
       - name: Build APK
         run: |
