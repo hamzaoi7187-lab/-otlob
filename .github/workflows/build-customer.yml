@@ -10,21 +10,18 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Unzip + Find OtlobCustomer
+      - name: Unzip + Find OtlobCustomer - FIXED
         run: |
           ls -la
           unzip -o otlob-native-final.zip -d project || unzip -o otlob-native-final.ok.zip -d project
-          echo "=== Project Structure ==="
-          ls -la project/otlob-native-final/otlob-native/ || ls -la project/
-          APPDIR=$(find project -type d -name "OtlobCustomer" | head -1)
-          if [ -z "$APPDIR" ]; then
-            echo "OtlobCustomer not found, trying any Customer folder"
-            APPDIR=$(find project -type d -iname "*customer*" | head -1)
-          fi
-          echo "Found: $APPDIR"
+          echo "=== Searching for REAL OtlobCustomer ==="
+          FILE=$(find project -path "*OtlobCustomer/android/app/build.gradle" | head -1)
+          echo "Found build.gradle at: $FILE"
+          APPDIR=${FILE%/android/app/build.gradle}
+          echo "Real APP_DIR: $APPDIR"
           echo "APP_DIR=$APPDIR" >> $GITHUB_ENV
-          ls -la "$APPDIR/"
           ls -la "$APPDIR/android/app/build.gradle"
+          ls -la "$APPDIR/package.json"
 
       - name: Setup Node 20
         uses: actions/setup-node@v4
@@ -49,7 +46,7 @@ jobs:
           if [ -f "app.json" ]; then
             sed -i 's/"displayName": ".*"/"displayName": "اطلب - otlob"/' app.json || true
           fi
-          echo "Renamed to اطلب - otlob OK"
+          echo "Renamed OK"
 
       - name: Install Deps
         run: |
