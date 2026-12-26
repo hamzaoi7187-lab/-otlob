@@ -1,36 +1,43 @@
-name: Build Customer APK
+name: Build Customer App
+
 on:
   workflow_dispatch:
+
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
         with:
           node-version: 20
-      - uses: actions/setup-java@v4
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
         with:
-          distribution: temurin
-          java-version: 17
+          distribution: 'temurin'
+          java-version: '17'
+
       - name: Unzip project
         run: |
-          unzip -o "otlob-native-final.ok.zip"
-          ls -R | head -n 100
+          unzip -o OtlobCustomer.zip -d project || true
+          ls -R project | head -n 100
+
       - name: Find Customer app
         run: |
-          APP_DIR=$(find . -type d -name OtlobCustomer | head -n 1)
+          APP_DIR=$(find project -maxdepth 3 -type d -name OtlobCustomer | head -n 1)
           echo "APP_DIR=$APP_DIR" >> $GITHUB_ENV
-          echo "Found $APP_DIR"
+          echo "Found: $APP_DIR"
+          ls -la "$APP_DIR"
+
       - name: Install and Build APK
-        working-directory: ${{ env.APP_DIR }}
         run: |
+          cd "$APP_DIR"
           npm install
-          npx expo prebuild --platform android --clean || npx expo prebuild --platform android
+          npx cap sync android
           cd android
           chmod +x gradlew
-          ./gradlew assembleRelease
-      - uses: actions/upload-artifact@v4
-        with:
-          name: OtlobCustomer-APK
-          path: ${{ env.APP_DIR }}/android/app/build/outputs/apk/release/*.apk
+          ./gradlew assembleDebug
