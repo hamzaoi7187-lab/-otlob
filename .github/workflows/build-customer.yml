@@ -30,17 +30,20 @@ jobs:
       - name: Install Libraries
         run: |
           cd "$APP_DIR"
+          cat package.json | grep -A2 '"react-native"'
+          rm -rf node_modules
           if [ -f package-lock.json ]; then
             npm ci --legacy-peer-deps
           else
             npm install --legacy-peer-deps
           fi
-          npm install react-native-screens@3.34.0 react-native-safe-area-context@4.10.1 @react-native-async-storage/async-storage@1.21.0 --legacy-peer-deps
+          # لا نثبت نسخ قديمة، نركب آخر نسخة متوافقة فقط إذا كانت ناقصة
+          npm list react-native-screens || npm install react-native-screens --legacy-peer-deps
+          npm list react-native-safe-area-context || npm install react-native-safe-area-context --legacy-peer-deps
+          npm list @react-native-async-storage/async-storage || npm install @react-native-async-storage/async-storage --legacy-peer-deps
       - name: Set App Icon From Any Image
         run: |
           pip install Pillow
-          echo "=== Searching for logo ==="
-          ls -la *.png *.jpg *.jpeg 2>/dev/null || true
           LOGO=$(find . -maxdepth 2 \( -name "logo.png" -o -name "logo.jpg" -o -name "IMG-*.jpg" -o -name "*.png" \) | grep -v project | head -n 1)
           echo "Logo Found: $LOGO"
           cp "$LOGO" "$APP_DIR/logo.png" || cp "$LOGO" "$APP_DIR/logo.jpg" || true
@@ -49,7 +52,6 @@ jobs:
           from PIL import Image
           import pathlib
           logo = 'logo.png' if pathlib.Path('logo.png').exists() else 'logo.jpg'
-          print('Using:', logo)
           img = Image.open(logo).convert('RGBA')
           bg = Image.new('RGBA', img.size, (255,255,255,255))
           img = Image.alpha_composite(bg, img).convert('RGB')
@@ -58,7 +60,6 @@ jobs:
               for res in pathlib.Path('android/app/src/main/res').glob(folder+'*'):
                   img.resize((size, size)).save(res / 'ic_launcher.png')
                   img.resize((size, size)).save(res / 'ic_launcher_round.png')
-                  print(f'Updated {res}')
           print('Icon Done')
           "
       - name: Fix App Name
@@ -97,21 +98,13 @@ jobs:
               const val USE_HERMES = true
           }
           EOF
-      - name: Check Crash Cause
-        run: |
-          cd "$APP_DIR"
-          echo "=== google-services ==="
-          find . -name "google-services.json" | head || true
-          echo "=== .env ==="
-          ls -la | grep env || echo "NO ENV FILE"
-          echo "=== App.tsx ==="
-          head -n 100 App.tsx 2>/dev/null || head -n 100 src/App.tsx 2>/dev/null || find . -maxdepth 2 -name "App.*" || true
       - name: Build APK
         run: |
           cd "$APP_DIR/android"
           chmod +x gradlew
+          rm -rf app/build/generated
           ./gradlew clean
-          ./gradlew assembleDebug
+          ./gradlew assembleDebug --no-build-cache
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
