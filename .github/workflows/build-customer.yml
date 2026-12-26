@@ -26,7 +26,6 @@ jobs:
           ANDROID_DIR=$(dirname "$GRADLEW")
           APP_DIR=$(dirname "$ANDROID_DIR")
           echo "APP_DIR=$APP_DIR" >> $GITHUB_ENV
-          echo "Found: $APP_DIR"
       - name: Install Original Versions + Fix Libraries
         run: |
           cd "$APP_DIR"
@@ -36,6 +35,11 @@ jobs:
             npm install --legacy-peer-deps
           fi
           npm install react-native-screens@3.34.0 react-native-safe-area-context@4.10.1 --legacy-peer-deps
+      - name: Disable New Architecture
+        run: |
+          cd "$APP_DIR"
+          sed -i "s/newArchEnabled=true/newArchEnabled=false/g" android/gradle.properties
+          grep newArchEnabled android/gradle.properties || echo "newArchEnabled=false" >> android/gradle.properties
       - name: Create Complete BuildConfig File
         run: |
           cd "$APP_DIR"
@@ -60,7 +64,6 @@ jobs:
               const val USE_HERMES = true
           }
           EOF
-          cat "$DIR/BuildConfig.kt"
       - name: Build APK
         run: |
           cd "$APP_DIR/android"
