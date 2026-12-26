@@ -10,18 +10,19 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Find App Folder - FIXED
+      - name: Unzip Project
         run: |
           ls -la
-          if [ -f "OtlobCustomer/android/app/build.gradle" ]; then
-            echo "APP_DIR=OtlobCustomer" >> $GITHUB_ENV
-          elif [ -f "android/app/build.gradle" ]; then
-            echo "APP_DIR=." >> $GITHUB_ENV
-          else
-            echo "APP_DIR=OtlobCustomer" >> $GITHUB_ENV
-          fi
-          echo "Using APP_DIR=OtlobCustomer"
-          ls -la OtlobCustomer/android/app/build.gradle
+          unzip -o otlob-native-final.zip -d project || unzip -o otlob-native-final.ok.zip -d project
+          echo "=== After Unzip ==="
+          ls -la project/
+          ls -la project/*/ | head -n 40
+          # نلقى مجلد التطبيق داخل الـ ZIP
+          APP=$(find project -maxdepth 3 -name "build.gradle" -path "*/android/app/*" | head -1)
+          echo "Found: $APP"
+          APPDIR=$(dirname $(dirname $(dirname $APP)))
+          echo "APP_DIR=$APPDIR" >> $GITHUB_ENV
+          echo "APP_DIR is $APPDIR"
 
       - name: Setup Node 20
         uses: actions/setup-node@v4
@@ -73,4 +74,4 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: اطلب-otlob-APK
-          path: OtlobCustomer/android/app/build/outputs/apk/debug/*.apk
+          path: ${{ env.APP_DIR }}/android/app/build/outputs/apk/debug/*.apk
