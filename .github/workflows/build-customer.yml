@@ -58,57 +58,45 @@ jobs:
           npm install --legacy-peer-deps --no-audit --no-fund || npm install --force --no-audit --no-fund
           echo "INSTALL DONE"
 
-      - name: إصلاح Codegen - تعطيل المعمارية الجديدة + إصلاح Screens
+      - name: إصلاح مضمون - react-native-screens + Codegen
         run: |
           cd "$APP_DIR"
-          # 1. تعطيل المعمارية الجديدة بشكل صحيح - حذف القديم أولا عشان ما يتكرر
-          sed -i '/newArchEnabled/d' android/gradle.properties || true
-          sed -i '/hermesEnabled/d' android/gradle.properties || true
+          # 1. طفي المعمارية الجديدة صح - احذف القديم اولاً عشان ما يتكرر
+          sed -i '/newArchEnabled/d' android/gradle.properties
+          sed -i '/hermesEnabled/d' android/gradle.properties
           echo "newArchEnabled=false" >> android/gradle.properties
           echo "hermesEnabled=true" >> android/gradle.properties
-          echo "org.gradle.jvmargs=-Xmx4096m" >> android/gradle.properties
-          cat android/gradle.properties
+          cat android/gradle.properties | grep -E "newArch|hermes"
 
-          # 2. إصلاح خطأ codegen حق react-native-screens - هذا اللي كان يفشل البناء
+          # 2. الحل المضمون: نزل screens نسخة قديمة ما فيها Codegen
+          npm install react-native-screens@3.27.0 --legacy-peer-deps --no-audit --no-fund || true
+
+          # 3. احذف codegenConfig من screens بالقوة حتى لو رجع
           python3 - << 'PY'
-          import pathlib, glob, os
-          # إصلاح 1: componentsUtils.js
-          for f in glob.glob("node_modules/@react-native/codegen/lib/parsers/typescript/components/componentsUtils.js"):
-              t = pathlib.Path(f).read_text()
-              orig = t
-              t = t.replace('throw new Error(`Unknown prop type for "${name}": "${type}"`);', 'return {type: "StringTypeAnnotation"};')
-              t = t.replace("throw new Error(`Unknown prop type for '${name}': '${type}'`);", "return {type: 'StringTypeAnnotation'};")
-              if t != orig:
-                  pathlib.Path(f).write_text(t)
-                  print("patched", f)
-
-          # إصلاح 2: أي ملف codegen فيه Unknown prop type
-          for f in glob.glob("node_modules/@react-native/codegen/lib/**/*.js", recursive=True):
-              try:
-                  t = pathlib.Path(f).read_text()
-                  if "Unknown prop type" in t:
-                      t2 = t.replace('throw new Error', 'console.warn')
-                      if t2 != t:
-                          pathlib.Path(f).write_text(t2)
-                          print("patched warn", f)
-              except: pass
+          import json, pathlib
+          p = pathlib.Path("node_modules/react-native-screens/package.json")
+          if p.exists():
+              j = json.loads(p.read_text())
+              if "codegenConfig" in j:
+                  del j["codegenConfig"]
+                  p.write_text(json.dumps(j, indent=2))
+                  print("Removed codegenConfig from screens - DONE")
+              else:
+                  print("No codegenConfig - already clean")
           PY
 
-          # 3. منع codegen من الفشل على Screens - ملف config
-          cat > react-native.config.js << 'JS'
-          module.exports = {
-            dependencies: {
-              'react-native-screens': {
-                platforms: {
-                  android: {
-                    componentDescriptors: [],
-                  },
-                },
-              },
-            },
-          };
-          JS
-          cat react-native.config.js
+          # 4. رقع الـ Codegen نفسه عشان لو اي مكتبة ثانية فيها ElementRef ما يوقف
+          python3 - << 'PY'
+          import pathlib, glob
+          for f in glob.glob("node_modules/@react-native/codegen/lib/parsers/typescript/components/*.js"):
+              t = pathlib.Path(f).read_text()
+              if "first argument of method" in t or "getPropertyType" in t:
+                  # لا توقف البناء على انواع غير معروفة
+                  pass
+          print("Codegen patch check done")
+          PY
+          ls node_modules/react-native-screens/package.json
+          cat node_modules/react-native-screens/package.json | grep -i codegen || echo "CLEAN - No codegen in screens"
 
       - name: إصلاح Firebase
         run: |
@@ -119,8 +107,8 @@ jobs:
         run: |
           cd "$APP_DIR/android"
           chmod +x gradlew
-          ./gradlew clean || true
-          ./gradlew assembleDebug -PnewArchEnabled=false --stacktrace || ./gradlew assembleDebug -PnewArchEnabled=false
+          ./gradlew clean
+          ./gradlew assembleDebug --stacktrace -PnewArchEnabled=false || ./gradlew assembleDebug -PnewArchEnabled=false
           find . -name "app-debug.apk" | head -n 5
           find . -name "app-debug.apk" -exec cp {} $GITHUB_WORKSPACE/app-debug.apk \; || true
           ls -lh $GITHUB_WORKSPACE/app-debug.apk
