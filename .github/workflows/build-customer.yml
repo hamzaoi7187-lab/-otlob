@@ -7,30 +7,14 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 20
-      - name: Setup Java
-        uses: actions/setup-java@v4
-        with:
-          distribution: 'temurin'
-          java-version: '17'
-      - name: Unzip project
+      - name: List all files
         run: |
-          unzip -o OtlobCustomer.zip -d project || true
-          find . -name "capacitor.config.ts" | head -n 20
-      - name: Find Customer app
-        run: |
-          APP_DIR=$(find . -name "capacitor.config.ts" | grep -v "/ios/" | grep -v "Driver" | grep -v "Merchant" | head -n 1 | xargs dirname)
-          echo "Found: $APP_DIR"
-          ls -la "$APP_DIR"
-          echo "APP_DIR=$APP_DIR" >> $GITHUB_ENV
-      - name: Install and Build APK
-        run: |
-          cd "$APP_DIR"
-          npm install
-          npx cap sync android
-          cd android
-          chmod +x gradlew
-          ./gradlew assembleDebug
+          echo "=== ROOT ==="
+          ls -la
+          echo "=== ZIP ==="
+          ls -lh *.zip || echo "No zip in root"
+          echo "=== ALL FOLDERS ==="
+          find . -maxdepth 4 -type d | head -n 100
+          echo "=== ALL CONFIG FILES ==="
+          find . -name "*.json" | head -n 50
+          find . -name "capacitor*" | head -n 50
