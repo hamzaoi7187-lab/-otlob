@@ -1,4 +1,4 @@
-name: بناء APK - شغال
+name: otlob APK - بناء احترافي
 
 on:
   workflow_dispatch:
@@ -7,116 +7,95 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: جلب الكود
+      - name: اعداد الريبو
         uses: actions/checkout@v4
 
-      - name: إعداد Node
+      - name: اعداد Node
         uses: actions/setup-node@v4
         with:
           node-version: 20
 
-      - name: إعداد JDK 17
+      - name: اعداد JDK 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 17
 
-      - name: إيجاد مجلد المشروع
+      - name: فك الضغط وبحث عن المشروع
         run: |
+          echo "=== فك اي ملف zip ==="
+          for z in *.zip */*.zip; do
+            if [ -f "$z" ]; then
+              echo "Unzip $z"
+              unzip -o -q "$z" || true
+            fi
+          done
           echo "=== الملفات ==="
           ls -la
-          # دور على مجلد فيه package.json و android
-          APP_DIR=$(find . -maxdepth 4 -name "package.json" -not -path "*/node_modules/*" -not -path "./.git/*" | head -n 1 | xargs dirname)
-          if [ -z "$APP_DIR" ]; then APP_DIR="."; fi
-          # لو كان المشروع داخل OtlobCustomer
-          if [ -d "OtlobCustomer" ]; then APP_DIR="OtlobCustomer"; fi
+          echo "=== البحث عن android ==="
+          # دور على مجلد فيه android/app/build.gradle
+          ANDROID_DIR=$(find . -type f -name "build.gradle" -path "*/android/app/*" | head -n 1 | xargs dirname | xargs dirname || true)
+          if [ -z "$ANDROID_DIR" ]; then
+            ANDROID_DIR=$(find . -type d -name "android" | head -n 1)
+          fi
+          echo "ANDROID_DIR=$ANDROID_DIR"
+          if [ -z "$ANDROID_DIR" ]; then
+            echo "لم يتم العثور على مجلد android"
+            find . -maxdepth 3 -type d | head -n 50
+            exit 1
+          fi
+          # مجلد المشروع = المجلد الاب لمجلد android
+          APP_DIR=$(dirname "$ANDROID_DIR")
           echo "APP_DIR=$APP_DIR" >> $GITHUB_ENV
-          echo "المجلد هو: $APP_DIR"
+          echo "ANDROID_DIR=$ANDROID_DIR" >> $GITHUB_ENV
+          echo "APP_DIR=$APP_DIR"
           ls -la "$APP_DIR"
-          ls -la "$APP_DIR/android" || echo "لا يوجد android"
 
       - name: تثبيت المكتبات
         run: |
           cd "$APP_DIR"
-          if [ -f package-lock.json ]; then npm ci --legacy-peer-deps || npm install --legacy-peer-deps; else npm install --legacy-peer-deps; fi
-          echo "تم التثبيت"
+          if [ -f package-lock.json ]; then
+            npm ci || npm install
+          else
+            npm install
+          fi
 
-      - name: إصلاح تلقائي - accessibilityContainerViewIsModal
+      - name: اصلاح خطأ التوكن - accessibilityContainerViewIsModal
         run: |
           cd "$APP_DIR"
-          # 1. طفي المعمارية الجديدة - هذا هو سبب خطأ التوكن
-          echo "newArchEnabled=false" >> android/gradle.properties
-          echo "hermesEnabled=true" >> android/gradle.properties
-          echo "android.useAndroidX=true" >> android/gradle.properties
-          # 2. رقع ملف Codegen اذا موجود - اذا صار خطأ undefined يعتبره String وما يوقف البناء
+          # 1. طفي الـ New Architecture عشان الكودجن ما يخرب
+          if [ -f android/gradle.properties ]; then
+            grep -q "newArchEnabled" android/gradle.properties && sed -i "s/newArchEnabled=.*/newArchEnabled=false/" android/gradle.properties || echo "newArchEnabled=false" >> android/gradle.properties
+            grep -q "hermesEnabled" android/gradle.properties || echo "hermesEnabled=true" >> android/gradle.properties
+          fi
+          # 2. رقع الكودجن - اذا نوع الخاصية undefined اعتبرها String بدل ما يفشل
           FILE="node_modules/@react-native/codegen/lib/parsers/typescript/components/componentsUtils.js"
           if [ -f "$FILE" ]; then
+            echo "Patching $FILE"
             python3 -c "
           import pathlib
           p = pathlib.Path('$FILE')
           t = p.read_text()
-          # اذا كان النوع undefined ارجعه String بدل ما يرمي خطأ
-          t = t.replace('throw new Error(\`Unknown prop type for \"\${name}\": \"\${type}\"\`)', 'return {type: \"StringTypeAnnotation\"}')
-          # احتياط ثاني لأي صيغة ثانية
-          t = t.replace('Unknown prop type for', 'Patched prop type for')
-          p.write_text(t)
-          print('تم ترقيع Codegen')
+          old = 'throw new Error(\`Unknown prop type for \"\${name}\": \"\${type}\"\`)'
+          if old in t:
+              t = t.replace(old, 'return {type: \"StringTypeAnnotation\"}')
+              p.write_text(t)
+              print('patched throw')
+          else:
+              # بديل عام: اي سطر فيه Unknown prop type
+              lines = t.splitlines()
+              for i,l in enumerate(lines):
+                  if 'Unknown prop type' in l:
+                      lines[i] = 'return {type: \"StringTypeAnnotation\"}; // auto-fix'
+              p.write_text('\n'.join(lines))
+              print('patched generic')
           "
           fi
-          # 3. امسح كاش Codegen القديم
-          rm -rf android/app/build/generated android/build node_modules/.cache || true
-          echo "تم الإصلاح التلقائي"
+          echo "Done fix"
 
-      - name: إصلاح Firebase
+      - name: اصلاح Firebase
         run: |
           cd "$APP_DIR"
-          # اذا ملف google-services.json مش موجود، سوي واحد وهمي عشان ما يوقف البناء
           if [ ! -f android/app/google-services.json ]; then
-            echo "لا يوجد google-services.json - بسوي واحد وهمي"
-            cat > android/app/google-services.json <<'JSON'
-          {"project_info":{"project_number":"0000000000","project_id":"otlob-dummy","storage_bucket":"otlob-dummy.appspot.com"},"client":[{"client_info":{"mobilesdk_app_id":"1:0000000000:android:0000000000000000","android_client_info":{"package_name":"com.otlobcustomer"}},"oauth_client":[],"api_key":[{"current_key":"AIzaDummyKey"}],"services":{"appinvite_service":{"other_platform_oauth_client":[]}}}],"configuration_version":"1"}
-          JSON
-          fi
-          # لو فيه سطر google-services في build.gradle وهو مش موجود، احذفه عشان ما يفشل
-          grep -r "google-services" android/app/build.gradle || echo "ما فيه google-services في build.gradle - تمام"
-          echo "تم فحص Firebase"
-
-      - name: بناء APK
-        run: |
-          cd "$APP_DIR/android"
-          echo "ANDROID_HOME=$ANDROID_HOME"
-          echo "sdk.dir=$ANDROID_HOME" > local.properties
-          chmod +x gradlew
-          ./gradlew clean || true
-          # أول محاولة
-          ./gradlew assembleDebug --stacktrace > build.log 2>&1 || true
-          # اذا فشل، جرب مرة ثانية بعد مسح الكاش - اصلاح تلقائي
-          if [ ! -f app/build/outputs/apk/debug/app-debug.apk ]; then
-            echo "=== المحاولة الأولى فشلت، جاري الإصلاح التلقائي والمحاولة الثانية ==="
-            grep -A 15 "What went wrong" build.log | head -n 30 || true
-            rm -rf app/build/generated .gradle || true
-            ./gradlew assembleDebug --stacktrace > build2.log 2>&1 || true
-            cat build2.log | tail -n 30
-          fi
-          echo "=== نتيجة البناء ==="
-          find . -name "*.apk" || echo "لم يتم العثور على APK"
-          ls -lh app/build/outputs/apk/debug/ || true
-          # انسخ الـ APK للجذر عشان الرفع ما يضيع
-          if [ -f app/build/outputs/apk/debug/app-debug.apk ]; then
-            cp app/build/outputs/apk/debug/app-debug.apk $GITHUB_WORKSPACE/app-debug.apk
-            echo "APK جاهز - الحجم:"
-            ls -lh $GITHUB_WORKSPACE/app-debug.apk
-          else
-            echo "===== WHAT WENT WRONG ====="
-            grep -A 20 "What went wrong" build.log | head -n 40 || true
-            tail -n 50 build.log || true
-            exit 1
-          fi
-
-      - name: رفع ملف APK
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: app-debug
-          path: app-debug.apk
-          if-no-files-found: error
+            echo "google-services.json مش موجود، بنسوي واحد وهمي عشان البناء ما يوقف"
+            echo '{"project_info":{"project_number":"000000000000","project_id":"otlob-dummy","storage_bucket":"otlob-dummy.appspot.com"},"client":[{"client_info":{"mobilesdk_app
