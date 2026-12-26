@@ -7,9 +7,27 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      # ===== الأولى اللي نجحت في 45 - بدون تعديل =====
       - name: تجهيز المشروع
         uses: actions/checkout@v4
+
+      - name: فك الضغط وتحديد مكان المشروع
+        run: |
+          ls -la
+          for z in *.zip; do
+            if [ -f "$z" ]; then
+              echo "Unzipping $z ..."
+              unzip -o -q "$z" || true
+            fi
+          done
+          PKG=$(find . -name "package.json" -path "*OtlobCustomer/package.json" -not -path "*/node_modules/*" | head -n 1)
+          if [ -z "$PKG" ]; then
+            PKG=$(find . -name "package.json" -not -path "*/node_modules/*" | head -n 1)
+          fi
+          echo "Found: $PKG"
+          APP_DIR=$(dirname "$PKG")
+          echo "APP_DIR=$APP_DIR" >> $GITHUB_ENV
+          ls -la "$APP_DIR"
+          ls "$APP_DIR/package.json"
 
       - name: إعداد Node
         uses: actions/setup-node@v4
@@ -23,38 +41,19 @@ jobs:
           java-version: 17
 
       - name: إعداد Android SDK
-        uses: android-actions/setup-android@v3
-
-      # ===== من هنا الثانية - المصححة فقط =====
-      - name: فك الضغط وتحديد مكان المشروع
-        id: find_app
         run: |
-          ls -la
-          for z in *.zip; do
-            if [ -f "$z" ]; then
-              echo "Unzipping $z ..."
-              unzip -o -q "$z" || true
-            fi
-          done
-          echo "=== البحث عن العميل فقط ==="
-          PKG=$(find . -name "package.json" -path "*OtlobCustomer/package.json" -not -path "*/node_modules/*" | head -n 1)
-          echo "Found: $PKG"
-          if [ -z "$PKG" ]; then
-            PKG=$(find . -name "package.json" -not -path "*/node_modules/*" | head -n 1)
-          fi
-          echo "Final PKG=$PKG"
-          APP_DIR=$(dirname "$PKG")
-          echo "APP_DIR=$APP_DIR" >> $GITHUB_ENV
-          echo "APP_DIR=$APP_DIR" >> $GITHUB_OUTPUT
-          ls -la "$APP_DIR"
-          ls "$APP_DIR/package.json"
-          echo "sdk.dir=$ANDROID_HOME" > "$APP_DIR/android/local.properties" || true
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT"
+          export ANDROID_HOME=${ANDROID_HOME:-$ANDROID_SDK_ROOT}
+          echo "ANDROID_HOME=$ANDROID_HOME" >> $GITHUB_ENV
+          echo "sdk.dir=$ANDROID_HOME" > "$APP_DIR/android/local.properties"
+          cat "$APP_DIR/android/local.properties"
+          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses || true
+          ls $ANDROID_HOME/build-tools/ || true
 
       - name: تثبيت الحزم
         run: |
           cd "$APP_DIR"
-          pwd
-          ls package.json
           npm cache clean --force || true
           npm install --legacy-peer-deps --no-audit --no-fund || npm install --force --no-audit --no-fund
           echo "INSTALL DONE"
@@ -84,8 +83,7 @@ jobs:
           cd "$APP_DIR/android"
           chmod +x gradlew
           ./gradlew assembleDebug --stacktrace || ./gradlew assembleDebug
-          echo "=== APKs found ==="
-          find . -name "*.apk" | head -n 20
+          find . -name "app-debug.apk" | head -n 5
           find . -name "app-debug.apk" -exec cp {} $GITHUB_WORKSPACE/app-debug.apk \; || true
           ls -lh $GITHUB_WORKSPACE/app-debug.apk
 
