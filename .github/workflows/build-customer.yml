@@ -1,31 +1,39 @@
 name: Build Customer App
+
 on:
   workflow_dispatch:
+
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: 20
+
       - name: Setup Java
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
           java-version: '17'
+
       - name: Unzip project
         run: |
           unzip -o OtlobCustomer.zip -d project || true
-          find . -maxdepth 4 -type d -name OtlobCustomer | head -n 20
+          ls -la
+          find . -type f -name package.json | grep -i otlobcustomer | head -n 20
+
       - name: Find Customer app
         run: |
-          APP_DIR=$(find . -maxdepth 4 -type f -name package.json | grep "/OtlobCustomer/package.json" | grep -v ios | grep -v Driver | head -n 1 | xargs dirname)
-          echo "APP_DIR=$APP_DIR" >> $GITHUB_ENV
+          APP_DIR=$(find . -type f -name package.json | grep -i "otlobcustomer/package.json" | grep -v "/ios/" | grep -v "Driver" | grep -v "Merchant" | head -n 1 | xargs dirname)
           echo "Found: $APP_DIR"
           ls -la "$APP_DIR"
+          echo "APP_DIR=$APP_DIR" >> $GITHUB_ENV
+
       - name: Install and Build APK
         run: |
           cd "$APP_DIR"
