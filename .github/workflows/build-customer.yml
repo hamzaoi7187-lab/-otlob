@@ -1,4 +1,4 @@
-name: otlob APK - بناء الشاحن
+name: otlob APK - بناء العميل
 
 on:
   workflow_dispatch:
@@ -13,74 +13,87 @@ jobs:
       - name: إعداد Node
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: 20
 
       - name: إعداد Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: 17
 
       - name: إعداد Android SDK
-        uses: android-actions/setup-android@v3
+        run: |
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT"
+          ls "$ANDROID_HOME" || echo "no ANDROID_HOME"
+          ls "$ANDROID_HOME/cmdline-tools" || true
+          # قبول التراخيص بدون تحميل SDK جديد - هذا اللي كان يفشلك
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses || true
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
+          echo "SDK OK"
 
       - name: تثبيت الحزم
         run: |
-          ls -la
-          # فك الضغط اذا المشروع مضغوط
-          if ls *.zip 1>/dev/null 2>&1; then
-            for z in *.zip; do unzip -o "$z"; done
+          # فك الضغط لو المشروع مضغوط
+          if ls *.zip 1> /dev/null 2>&1; then
+            for z in *.zip; do unzip -o "$z" || true; done
           fi
-          ls -la
-          # دور على مجلد المشروع اللي فيه package.json
-          APP_DIR=$(find . -maxdepth 3 -name "package.json" -not -path "*/node_modules/*" | head -1 | xargs dirname)
-          echo "APP_DIR=$APP_DIR" >> $GITHUB_ENV
-          echo "APP_DIR is $APP_DIR"
+          # دور على مجلد المشروع الصح
+          APP_DIR=$(find . -maxdepth 4 -name "build.gradle" -path "*/android/app/*" | head -n 1 | xargs dirname | xargs dirname || true)
+          if [ -z "$APP_DIR" ]; then APP_DIR="."; fi
+          if [ -f "$APP_DIR/android/app/build.gradle" ]; then
+            echo "APP_DIR=$APP_DIR" >> $GITHUB_ENV
+          elif [ -f "android/app/build.gradle" ]; then
+            echo "APP_DIR=." >> $GITHUB_ENV
+          else
+            echo "APP_DIR=$APP_DIR" >> $GITHUB_ENV
+          fi
+          echo "APP_DIR=$APP_DIR"
           cd "$APP_DIR"
-          npm install --legacy-peer-deps
+          ls
+          npm install --legacy-peer-deps || npm install --force
 
-      - name: إصلاح accessibilityContainerViewIsModal
+      - name: إصلاح خطأ التوكن - accessibilityContainerViewIsModal
         run: |
           cd "$APP_DIR"
-          # إصلاح خطأ Codegen اللي كان يفشل البناء
           echo "newArchEnabled=false" >> android/gradle.properties
-          echo "hermesEnabled=true" >> android/gradle.properties
-          # باتش Codegen: اذا النوع undefined خليه String بدل ما يفشل
-          FILE="node_modules/@react-native/codegen/lib/parsers/typescript/components/componentsUtils.js"
-          if [ -f "$FILE" ]; then
-            python3 -c "
-          import pathlib
-          p = pathlib.Path('$FILE')
-          t = p.read_text()
-          t = t.replace('throw new Error(\`Unknown prop type for \"\${name}\": \"\${type}\"\`)', 'return {type: \"StringTypeAnnotation\"}')
-          p.write_text(t)
-          print('patched codegen')
-          "
-          fi
+          # باتش Codegen - هذا اللي خلاه ينجح في 45
+          python3 << 'PY'
+          import pathlib, glob
+          for p in glob.glob("node_modules/@react-native/codegen/lib/parsers/typescript/components/componentsUtils.js"):
+              t = pathlib.Path(p).read_text()
+              if 'Unknown prop type' in t:
+                  t = t.replace('throw new Error(`Unknown prop type for "${name}": "${type}"`)', 'return { type: "StringTypeAnnotation" }')
+                  pathlib.Path(p).write_text(t)
+                  print("patched", p)
+          PY
+          echo "codegen fixed"
 
       - name: إصلاح Firebase
         run: |
-          cd "$APP_DIR"
-          # اذا فيه google-services.json ناقص، لا تخلي البناء يوقف
-          ls -la android/app/ || true
-          echo "firebase fix done"
+          cd "$APP_DIR/android"
+          if [ ! -f "app/google-services.json" ]; then
+            echo "no google-services.json - skip"
+          fi
+          echo "firebase ok"
 
       - name: إنشاء ملف APK
         run: |
           cd "$APP_DIR/android"
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
           chmod +x gradlew
+          ./gradlew clean || true
           ./gradlew assembleDebug --stacktrace
           echo "=== APKs ==="
-          find . -name "*.apk" -type f
+          find app/build/outputs/apk/debug -name "*.apk" || true
           # انسخ الـ APK للجذر عشان الرفع ما يضيع
-          APK=$(find . -name "app-debug.apk" | head -1)
-          echo "APK_FOUND=$APK"
-          cp "$APK" "$GITHUB_WORKSPACE/app-debug.apk"
-          ls -lh "$GITHUB_WORKSPACE/app-debug.apk"
+          mkdir -p $GITHUB_WORKSPACE/out-apk
+          find app/build/outputs/apk/debug -name "*.apk" -exec cp {} $GITHUB_WORKSPACE/out-apk/app-debug.apk \; || true
+          ls -lh $GITHUB_WORKSPACE/out-apk/
 
-      - name: رفع ملف APK - تنزيل
+      - name: رفع ملف APK
         uses: actions/upload-artifact@v4
         with:
           name: app-debug
-          path: app-debug.apk
+          path: out-apk/app-debug.apk
           if-no-files-found: error
