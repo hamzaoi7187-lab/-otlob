@@ -47,11 +47,7 @@ jobs:
           p = list(pathlib.Path('android').rglob('MainActivity.kt'))[0]
           text = p.read_text()
           print('BEFORE:', text)
-          # يصلح أي صيغة: = \"xxx\" أو return \"xxx\"
           text = re.sub(r'getMainComponentName\(\)[^{=]*[=\{][^\"\n]*\"[^\"]*\"', f'getMainComponentName(): String = \"{app_name}\"', text)
-          # لو ما تغير، نضيف السطر يدوي
-          if app_name not in text:
-              text = text.replace('MainActivity', 'MainActivity')
           p.write_text(text)
           print('AFTER:', p.read_text())
           print('index.js:', open('index.js').read()[:500])
@@ -80,6 +76,18 @@ jobs:
               const val USE_HERMES = true
           }
           EOF
+      - name: Check Crash Cause
+        run: |
+          cd "$APP_DIR"
+          echo "=== google-services ==="
+          find . -name "google-services.json" | head
+          echo "=== .env ==="
+          ls -la | grep env
+          cat .env 2>/dev/null | head -n 20
+          echo "=== App.tsx ==="
+          head -n 100 App.tsx 2>/dev/null || head -n 100 src/App.tsx 2>/dev/null || find . -maxdepth 2 -name "App.*"
+          echo "=== MainApplication ==="
+          cat $(find android -name "MainApplication.kt" | head -n 1)
       - name: Build APK
         run: |
           cd "$APP_DIR/android"
