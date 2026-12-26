@@ -10,12 +10,18 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Find App Folder
+      - name: Find App Folder - FIXED
         run: |
-          if [ -f "OtlobCustomer/android/app/build.gradle" ]; then echo "APP_DIR=OtlobCustomer" >> $GITHUB_ENV
-          elif [ -f "android/app/build.gradle" ]; then echo "APP_DIR=." >> $GITHUB_ENV
-          else APP=$(find . -maxdepth 4 -name "build.gradle" -path "*/android/app/*" | head -1 | xargs dirname | xargs dirname | xargs dirname); echo "APP_DIR=$APP" >> $GITHUB_ENV; fi
-          echo "APP_DIR is $APP_DIR"
+          ls -la
+          if [ -f "OtlobCustomer/android/app/build.gradle" ]; then
+            echo "APP_DIR=OtlobCustomer" >> $GITHUB_ENV
+          elif [ -f "android/app/build.gradle" ]; then
+            echo "APP_DIR=." >> $GITHUB_ENV
+          else
+            echo "APP_DIR=OtlobCustomer" >> $GITHUB_ENV
+          fi
+          echo "Using APP_DIR=OtlobCustomer"
+          ls -la OtlobCustomer/android/app/build.gradle
 
       - name: Setup Node 20
         uses: actions/setup-node@v4
@@ -34,20 +40,15 @@ jobs:
       - name: Rename App to اطلب - otlob
         run: |
           cd "$APP_DIR"
-          # 1. اسم التطبيق في الاندرويد
           if [ -f "android/app/src/main/res/values/strings.xml" ]; then
             sed -i 's|<string name="app_name">.*</string>|<string name="app_name">اطلب - otlob</string>|' android/app/src/main/res/values/strings.xml
-            cat android/app/src/main/res/values/strings.xml
           fi
-          # 2. اسم التطبيق في app.json
           if [ -f "app.json" ]; then
             sed -i 's/"displayName": ".*"/"displayName": "اطلب - otlob"/' app.json || true
-            sed -i 's/"name": ".*"/"name": "اطلب - otlob"/' app.json || true
-            cat app.json | head -n 20
           fi
-          echo "Renamed to اطلب - otlob"
+          echo "Renamed OK"
 
-      - name: Install JS Deps - Auto Fix
+      - name: Install JS Deps
         run: |
           cd "$APP_DIR"
           rm -rf node_modules
@@ -66,10 +67,10 @@ jobs:
         run: |
           cd "$APP_DIR/android"
           ./gradlew clean || true
-          ./gradlew assembleDebug --stacktrace || ./gradlew assembleDebug
+          ./gradlew assembleDebug --stacktrace
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: اطلب-otlob-APK
-          path: ${{ env.APP_DIR }}/android/app/build/outputs/apk/debug/*.apk
+          path: OtlobCustomer/android/app/build/outputs/apk/debug/*.apk
