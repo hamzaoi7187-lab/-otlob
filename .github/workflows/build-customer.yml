@@ -36,21 +36,41 @@ jobs:
             npm install --legacy-peer-deps
           fi
           npm install react-native-screens@3.34.0 react-native-safe-area-context@4.10.1 @react-native-async-storage/async-storage@1.21.0 --legacy-peer-deps
-      - name: Fix App Name REAL FIX
+      - name: Set App Icon From Any Image
+        run: |
+          echo "=== Searching for logo ==="
+          ls -la *.png *.jpg *.jpeg 2>/dev/null || true
+          LOGO=$(find . -maxdepth 2 \( -name "logo.png" -o -name "logo.jpg" -o -name "IMG-*.jpg" -o -name "*.png" \) | grep -v project | head -n 1)
+          echo "Logo Found: $LOGO"
+          cp "$LOGO" "$APP_DIR/logo.png" || cp "$LOGO" "$APP_DIR/logo.jpg" || true
+          cd "$APP_DIR"
+          python3 -c "
+          from PIL import Image
+          import pathlib, glob
+          logo = 'logo.png' if pathlib.Path('logo.png').exists() else 'logo.jpg'
+          print('Using:', logo)
+          img = Image.open(logo).convert('RGBA')
+          bg = Image.new('RGBA', img.size, (255,255,255,255))
+          img = Image.alpha_composite(bg, img).convert('RGB')
+          sizes = {'mipmap-mdpi':48, 'mipmap-hdpi':72, 'mipmap-xhdpi':96, 'mipmap-xxhdpi':144, 'mipmap-xxxhdpi':192}
+          for folder, size in sizes.items():
+              for res in pathlib.Path('android/app/src/main/res').glob(folder+'*'):
+                  img.resize((size, size)).save(res / 'ic_launcher.png')
+                  img.resize((size, size)).save(res / 'ic_launcher_round.png')
+                  print(f'Updated {res}')
+          print('Icon Done')
+          "
+      - name: Fix App Name
         run: |
           cd "$APP_DIR"
-          cat app.json
           python3 -c "
           import json, re, pathlib
           app_name = json.load(open('app.json'))['name']
-          print('REAL NAME:', app_name)
           p = list(pathlib.Path('android').rglob('MainActivity.kt'))[0]
           text = p.read_text()
-          print('BEFORE:', text)
           text = re.sub(r'getMainComponentName\(\)[^{=]*[=\{][^\"\n]*\"[^\"]*\"', f'getMainComponentName(): String = \"{app_name}\"', text)
           p.write_text(text)
-          print('AFTER:', p.read_text())
-          print('index.js:', open('index.js').read()[:500])
+          print('Fixed Name:', app_name)
           "
       - name: Create BuildConfig
         run: |
@@ -80,14 +100,11 @@ jobs:
         run: |
           cd "$APP_DIR"
           echo "=== google-services ==="
-          find . -name "google-services.json" | head
+          find . -name "google-services.json" | head || true
           echo "=== .env ==="
-          ls -la | grep env
-          cat .env 2>/dev/null | head -n 20
+          ls -la | grep env || echo "NO ENV FILE"
           echo "=== App.tsx ==="
-          head -n 100 App.tsx 2>/dev/null || head -n 100 src/App.tsx 2>/dev/null || find . -maxdepth 2 -name "App.*"
-          echo "=== MainApplication ==="
-          cat $(find android -name "MainApplication.kt" | head -n 1)
+          head -n 100 App.tsx 2>/dev/null || head -n 100 src/App.tsx 2>/dev/null || find . -maxdepth 2 -name "App.*" || true
       - name: Build APK
         run: |
           cd "$APP_DIR/android"
