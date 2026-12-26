@@ -18,7 +18,10 @@ jobs:
           java-version: '17'
       - name: Unzip project
         run: |
-          unzip -o otlob-native-final.zip -d project
+          ls -lh *.zip
+          ZIP_FILE=$(find . -maxdepth 2 -name "*.zip" | grep -i native | head -n 1)
+          echo "Zip found: $ZIP_FILE"
+          unzip -o "$ZIP_FILE" -d project
           find project -name "capacitor.config.ts" | head -n 20
       - name: Find Customer app
         run: |
