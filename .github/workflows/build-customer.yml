@@ -26,11 +26,11 @@ jobs:
           ANDROID_DIR=$(dirname "$GRADLEW")
           APP_DIR=$(dirname "$ANDROID_DIR")
           echo "APP_DIR=$APP_DIR" >> $GITHUB_ENV
-      - name: Install Libraries - FINAL NO FAIL
+      - name: Install Libraries - Official Match
         run: |
           cd "$APP_DIR"
           RN_VERSION=$(node -p "require('./package.json').dependencies['react-native']" | grep -oE "[0-9]+\.[0-9]+")
-          echo "Detected RN: $RN_VERSION"
+          echo "RN: $RN_VERSION"
           if [ -f package-lock.json ]; then npm ci --legacy-peer-deps; else npm install --legacy-peer-deps; fi
           case "$RN_VERSION" in
             "0.74") SCREENS="3.31.1"; SAFE="4.10.1" ;;
@@ -41,29 +41,11 @@ jobs:
             "0.79") SCREENS="4.11.1"; SAFE="4.14.0" ;;
             *) SCREENS="4.11.1"; SAFE="4.14.0" ;;
           esac
-          echo "Installing OFFICIAL: screens@$SCREENS safe@$SAFE"
           npm install react-native-screens@$SCREENS react-native-safe-area-context@$SAFE @react-native-async-storage/async-storage@1.21.0 --legacy-peer-deps
-          echo "=== FINAL SAFETY: Disable Codegen for screens ==="
-          node -e "
-          const fs=require('fs');
-          ['node_modules/react-native-screens/package.json','node_modules/react-native-safe-area-context/package.json'].forEach(p=>{
-            try{
-              let j=JSON.parse(fs.readFileSync(p));
-              delete j.codegenConfig;
-              fs.writeFileSync(p, JSON.stringify(j,null,2));
-              console.log('Patched - codegen disabled for:', p);
-            }catch(e){ console.log('Skip', p); }
-          });
-          "
-          echo "=== Disable New Arch ==="
-          echo "newArchEnabled=false" >> android/gradle.properties
-          echo "hermesEnabled=true" >> android/gradle.properties
-          cat android/gradle.properties | grep -i arch || true
-      - name: Set App Icon
+      - name: Set App Icon + Name اطلب - otlob
         run: |
           pip install Pillow
           LOGO=$(find . -maxdepth 2 \( -name "logo.png" -o -name "logo.jpg" -o -name "IMG-*.jpg" -o -name "*.png" \) | grep -v project | head -n 1)
-          echo "Logo: $LOGO"
           cp "$LOGO" "$APP_DIR/logo.png" || true
           cd "$APP_DIR"
           python3 -c "
@@ -77,49 +59,54 @@ jobs:
               for res in pathlib.Path('android/app/src/main/res').glob(folder+'*'):
                   img.resize((size, size)).save(res / 'ic_launcher.png')
                   img.resize((size, size)).save(res / 'ic_launcher_round.png')
-          print('Icon Done')
           "
-      - name: Fix App Name
+          # الاسم بالضبط بدون اي اضافات: اطلب - otlob
+          STRINGS_FILE="android/app/src/main/res/values/strings.xml"
+          mkdir -p android/app/src/main/res/values
+          echo '<resources><string name="app_name">اطلب - otlob</string></resources>' > "$STRINGS_FILE"
+          echo "Name Set To: اطلب - otlob"
+      - name: FIX White Screen Crash - IMPORTANT
         run: |
           cd "$APP_DIR"
+          echo "=== 1. Show App Entry ==="
+          cat index.js 2>/dev/null | head -n 30 || cat App.tsx | head -n 30
+          echo "=== 2. Show app.json name ==="
+          cat app.json
+          echo "=== 3. Show MainActivity ==="
+          cat $(find android -name "MainActivity.kt" | head -n 1)
+          echo "=== 4. Remove Manual BuildConfig - Let Gradle Generate It ==="
+          find android -name "BuildConfig.kt" -delete || true
+          echo "=== 5. Fix Component Name Match ==="
           python3 -c "
           import json, re, pathlib
           app_name = json.load(open('app.json'))['name']
-          p = list(pathlib.Path('android').rglob('MainActivity.kt'))[0]
-          text = p.read_text()
-          text = re.sub(r'getMainComponentName\(\)[^{=]*[=\{][^\"\n]*\"[^\"]*\"', f'getMainComponentName(): String = \"{app_name}\"', text)
-          p.write_text(text)
-          print('Fixed Name:', app_name)
+          print('app.json name =', app_name)
+          idx = pathlib.Path('index.js')
+          if idx.exists():
+              t = idx.read_text()
+              print('index.js:', t[:300])
+          for p in pathlib.Path('android').rglob('MainActivity.kt'):
+              text = p.read_text()
+              text = re.sub(r'getMainComponentName\(\)[^{=]*[=\{][^\"\n]*\"[^\"]*\"', f'getMainComponentName(): String = \"{app_name}\"', text)
+              p.write_text(text)
+              print('MainActivity fixed to:', app_name)
           "
-      - name: Create BuildConfig
-        run: |
-          cd "$APP_DIR"
-          MAIN_FILE=$(find android -name "MainApplication.kt" | head -n 1)
-          PKG=$(grep "^package " "$MAIN_FILE" | awk '{print $2}' | tr -d ';')
-          DIR=$(dirname "$MAIN_FILE")
-          cat > "$DIR/BuildConfig.kt" <<EOF
-          package $PKG
-          object BuildConfig {
-              const val DEBUG = true
-              const val APPLICATION_ID = "$PKG"
-              const val BUILD_TYPE = "debug"
-              const val VERSION_CODE = 1
-              const val VERSION_NAME = "1.0"
-              const val IS_NEW_ARCHITECTURE_ENABLED = false
-              const val IS_HERMES_ENABLED = true
-              const val IS_FABRIC_ENABLED = false
-              const val IS_REACT_NATIVE_NEW_ARCHITECTURE_ENABLED = false
-              const val HERMES_ENABLED = true
-              const val NEW_ARCH_ENABLED = false
-              const val IS_NEW_ARCHITECTURE = false
-              const val USE_HERMES = true
-          }
-          EOF
+          echo "=== 6. Remove google-services plugin if json missing ==="
+          if [ ! -f "android/app/google-services.json" ]; then
+            echo "NO google-services.json - removing plugin so app does NOT crash"
+            find android -name "build.gradle*" -exec sed -i "/google-services/d" {} \;
+            find android -name "build.gradle.kts" -exec sed -i "/google-services/d" {} \;
+          else
+            echo "google-services.json FOUND - keeping plugin"
+          fi
+          echo "=== 7. Check .env ==="
+          ls -la .env* || echo "NO .env file - if app needs API_URL it will white screen"
+          cat .env 2>/dev/null | head -n 20 || true
       - name: Build APK
         run: |
           cd "$APP_DIR/android"
           chmod +x gradlew
-          rm -rf app/build generated build .gradle
+          rm -rf app/build generated build
           ./gradlew clean
           ./gradlew assembleDebug --no-build-cache --stacktrace
       - name: Upload APK
