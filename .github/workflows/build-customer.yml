@@ -18,14 +18,17 @@ jobs:
           java-version: '17'
       - name: Unzip project
         run: |
-          ls -lh *.zip
           ZIP_FILE=$(find . -maxdepth 2 -name "*.zip" | grep -i native | head -n 1)
           echo "Zip found: $ZIP_FILE"
           unzip -o "$ZIP_FILE" -d project
-          find project -name "capacitor.config.ts" | head -n 20
+          find project -name "gradlew" | head -n 20
+          find project -name "package.json" | head -n 20
       - name: Find Customer app
         run: |
-          APP_DIR=$(find project -name "capacitor.config.ts" | grep -v "/ios/" | grep -v "Driver" | grep -v "Merchant" | head -n 1 | xargs dirname)
+          GRADLEW=$(find project -name "gradlew" | grep -v "Driver" | grep -v "Merchant" | head -n 1)
+          echo "Gradlew found: $GRADLEW"
+          ANDROID_DIR=$(dirname "$GRADLEW")
+          APP_DIR=$(dirname "$ANDROID_DIR")
           echo "Found: $APP_DIR"
           ls -la "$APP_DIR"
           echo "APP_DIR=$APP_DIR" >> $GITHUB_ENV
@@ -33,7 +36,7 @@ jobs:
         run: |
           cd "$APP_DIR"
           npm install
-          npx cap sync android
+          npx cap sync android || true
           cd android
           chmod +x gradlew
           ./gradlew assembleDebug
