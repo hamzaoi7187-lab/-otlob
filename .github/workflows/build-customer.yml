@@ -30,32 +30,29 @@ jobs:
       - name: Install Libraries - GUARANTEED FIX
         run: |
           cd "$APP_DIR"
-          echo "RN Version:"
-          cat package.json | grep '"react-native"'
           rm -rf node_modules
           if [ -f package-lock.json ]; then
             npm ci --legacy-peer-deps
           else
             npm install --legacy-peer-deps
           fi
-          # --- الحل المضمون: حذف Codegen من المكتبات اللي تكسر البناء ---
-          echo "Patching screens and safe-area to disable Codegen..."
+          # الحل المضمون: نحذف Codegen من المكتبات اللي تكسر البناء
           node -e "
           const fs=require('fs');
-          for (const lib of ['react-native-screens','react-native-safe-area-context']) {
-            const p = 'node_modules/'+lib+'/package.json';
-            if (fs.existsSync(p)) {
-              let j = JSON.parse(fs.readFileSync(p,'utf8'));
+          const files=['node_modules/react-native-screens/package.json','node_modules/react-native-safe-area-context/package.json'];
+          files.forEach(p=>{
+            try{
+              let j=JSON.parse(fs.readFileSync(p,'utf8'));
               delete j.codegenConfig;
-              fs.writeFileSync(p, JSON.stringify(j, null, 2));
-              console.log('Patched '+lib+' - codegen removed');
-            }
-          }
+              fs.writeFileSync(p, JSON.stringify(j,null,2));
+              console.log('Patched - Codegen OFF:', p);
+            }catch(e){ console.log('Skip',p,e.message) }
+          });
           "
-          # طفي New Architecture نهائيا
+          # نطفي New Architecture نهائيا
           echo "newArchEnabled=false" >> android/gradle.properties
           echo "hermesEnabled=true" >> android/gradle.properties
-          cat android/gradle.properties | grep -i arch
+          cat android/gradle.properties | grep -i arch || true
       - name: Set App Icon From Any Image
         run: |
           pip install Pillow
@@ -117,7 +114,7 @@ jobs:
         run: |
           cd "$APP_DIR/android"
           chmod +x gradlew
-          rm -rf app/build/generated
+          rm -rf app/build/generated build/generated
           ./gradlew clean
           ./gradlew assembleDebug --no-build-cache
       - name: Upload APK
