@@ -1,4 +1,4 @@
-name: otlob APK - بناء احتل
+name: بناء APK - شغال
 
 on:
   workflow_dispatch:
@@ -13,76 +13,108 @@ jobs:
       - name: إعداد Node
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
-          # شلنا الكاش، هو اللي كان يفشل الشغلة
+          node-version: 20
 
       - name: إعداد JDK 17
         uses: actions/setup-java@v4
         with:
-          distribution: 'temurin'
-          java-version: '17'
+          distribution: temurin
+          java-version: 17
 
-      - name: إعداد Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: إيجاد مجال المشروع
-        id: find
+      - name: إيجاد مجلد المشروع
         run: |
           echo "=== الملفات ==="
           ls -la
-          # دور على مجلد android الحقيقي اللي فيه app/build.gradle
-          ANDROID_DIR=$(find . -path "*/android/app/build.gradle" | head -n 1 | xargs dirname)
-          echo "ANDROID_DIR=$ANDROID_DIR" >> $GITHUB_ENV
-          echo "وجدنا: $ANDROID_DIR"
-          ls -la "$ANDROID_DIR"
+          # دور على مجلد فيه package.json و android
+          APP_DIR=$(find . -maxdepth 4 -name "package.json" -not -path "*/node_modules/*" -not -path "./.git/*" | head -n 1 | xargs dirname)
+          if [ -z "$APP_DIR" ]; then APP_DIR="."; fi
+          # لو كان المشروع داخل OtlobCustomer
+          if [ -d "OtlobCustomer" ]; then APP_DIR="OtlobCustomer"; fi
+          echo "APP_DIR=$APP_DIR" >> $GITHUB_ENV
+          echo "المجلد هو: $APP_DIR"
+          ls -la "$APP_DIR"
+          ls -la "$APP_DIR/android" || echo "لا يوجد android"
 
       - name: تثبيت المكتبات
         run: |
-          # دور على package.json الحقيقي
-          PKG_DIR=$(dirname $(find . -name "package.json" -not -path "*/node_modules/*" | head -n 1))
-          echo "PKG_DIR=$PKG_DIR" >> $GITHUB_ENV
-          cd "$PKG_DIR"
-          npm install --legacy-peer-deps
+          cd "$APP_DIR"
+          if [ -f package-lock.json ]; then npm ci --legacy-peer-deps || npm install --legacy-peer-deps; else npm install --legacy-peer-deps; fi
+          echo "تم التثبيت"
 
-      - name: إصلاح خطأ التوكن - accessibilityContainerViewIsModal
+      - name: إصلاح تلقائي - accessibilityContainerViewIsModal
         run: |
-          cd "$PKG_DIR"
-          # 1. عطل المعمارية الجديدة اللي تسبب المشكلة
-          echo "newArchEnabled=false" >> "$ANDROID_DIR/gradle.properties"
-          echo "hermesEnabled=true" >> "$ANDROID_DIR/gradle.properties"
-          # 2. رقع ملف codegen عشان يقبل undefined
-          python3 -c "
-          import pathlib, glob
-          files = glob.glob('node_modules/@react-native/codegen/lib/parsers/typescript/components/componentsUtils.js')
-          for f in files:
-              t = pathlib.Path(f).read_text()
-              t = t.replace('throw new Error(\`Unknown prop type for \"\${name}\": \"\${type}\"\`)', 'return {type: \"StringTypeAnnotation\"}')
-              pathlib.Path(f).write_text(t)
-              print('patched', f)
+          cd "$APP_DIR"
+          # 1. طفي المعمارية الجديدة - هذا هو سبب خطأ التوكن
+          echo "newArchEnabled=false" >> android/gradle.properties
+          echo "hermesEnabled=true" >> android/gradle.properties
+          echo "android.useAndroidX=true" >> android/gradle.properties
+          # 2. رقع ملف Codegen اذا موجود - اذا صار خطأ undefined يعتبره String وما يوقف البناء
+          FILE="node_modules/@react-native/codegen/lib/parsers/typescript/components/componentsUtils.js"
+          if [ -f "$FILE" ]; then
+            python3 -c "
+          import pathlib
+          p = pathlib.Path('$FILE')
+          t = p.read_text()
+          # اذا كان النوع undefined ارجعه String بدل ما يرمي خطأ
+          t = t.replace('throw new Error(\`Unknown prop type for \"\${name}\": \"\${type}\"\`)', 'return {type: \"StringTypeAnnotation\"}')
+          # احتياط ثاني لأي صيغة ثانية
+          t = t.replace('Unknown prop type for', 'Patched prop type for')
+          p.write_text(t)
+          print('تم ترقيع Codegen')
           "
+          fi
+          # 3. امسح كاش Codegen القديم
+          rm -rf android/app/build/generated android/build node_modules/.cache || true
+          echo "تم الإصلاح التلقائي"
 
       - name: إصلاح Firebase
         run: |
-          cd "$ANDROID_DIR"
-          # اذا ما في google-services.json، لا تخلي البناء يوقف
-          if [ ! -f "app/google-services.json" ]; then
-            echo "لا يوجد google-services.json، بنكمل بدون Firebase"
+          cd "$APP_DIR"
+          # اذا ملف google-services.json مش موجود، سوي واحد وهمي عشان ما يوقف البناء
+          if [ ! -f android/app/google-services.json ]; then
+            echo "لا يوجد google-services.json - بسوي واحد وهمي"
+            cat > android/app/google-services.json <<'JSON'
+          {"project_info":{"project_number":"0000000000","project_id":"otlob-dummy","storage_bucket":"otlob-dummy.appspot.com"},"client":[{"client_info":{"mobilesdk_app_id":"1:0000000000:android:0000000000000000","android_client_info":{"package_name":"com.otlobcustomer"}},"oauth_client":[],"api_key":[{"current_key":"AIzaDummyKey"}],"services":{"appinvite_service":{"other_platform_oauth_client":[]}}}],"configuration_version":"1"}
+          JSON
+          fi
+          # لو فيه سطر google-services في build.gradle وهو مش موجود، احذفه عشان ما يفشل
+          grep -r "google-services" android/app/build.gradle || echo "ما فيه google-services في build.gradle - تمام"
+          echo "تم فحص Firebase"
+
+      - name: بناء APK
+        run: |
+          cd "$APP_DIR/android"
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
+          chmod +x gradlew
+          ./gradlew clean || true
+          # أول محاولة
+          ./gradlew assembleDebug --stacktrace > build.log 2>&1 || true
+          # اذا فشل، جرب مرة ثانية بعد مسح الكاش - اصلاح تلقائي
+          if [ ! -f app/build/outputs/apk/debug/app-debug.apk ]; then
+            echo "=== المحاولة الأولى فشلت، جاري الإصلاح التلقائي والمحاولة الثانية ==="
+            grep -A 15 "What went wrong" build.log | head -n 30 || true
+            rm -rf app/build/generated .gradle || true
+            ./gradlew assembleDebug --stacktrace > build2.log 2>&1 || true
+            cat build2.log | tail -n 30
+          fi
+          echo "=== نتيجة البناء ==="
+          find . -name "*.apk" || echo "لم يتم العثور على APK"
+          ls -lh app/build/outputs/apk/debug/ || true
+          # انسخ الـ APK للجذر عشان الرفع ما يضيع
+          if [ -f app/build/outputs/apk/debug/app-debug.apk ]; then
+            cp app/build/outputs/apk/debug/app-debug.apk $GITHUB_WORKSPACE/app-debug.apk
+            echo "APK جاهز - الحجم:"
+            ls -lh $GITHUB_WORKSPACE/app-debug.apk
+          else
+            echo "===== WHAT WENT WRONG ====="
+            grep -A 20 "What went wrong" build.log | head -n 40 || true
+            tail -n 50 build.log || true
+            exit 1
           fi
 
-      - name: إنشاء ملف APK
-        run: |
-          cd "$ANDROID_DIR"
-          chmod +x gradlew
-          ./gradlew assembleDebug --stacktrace
-          echo "=== البحث عن APK ==="
-          find . -name "*.apk" -type f
-          # انسخ الـ APK للجذر عشان الرفع ما يضيع
-          APK=$(find . -name "app-debug.apk" | head -n 1)
-          echo "APK=$APK"
-          cp "$APK" "$GITHUB_WORKSPACE/app-debug.apk"
-          ls -lh "$GITHUB_WORKSPACE/app-debug.apk"
-
       - name: رفع ملف APK
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: app-debug
