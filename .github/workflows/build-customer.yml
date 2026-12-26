@@ -42,7 +42,7 @@ jobs:
             *) SCREENS="4.11.1"; SAFE="4.14.0" ;;
           esac
           npm install react-native-screens@$SCREENS react-native-safe-area-context@$SAFE @react-native-async-storage/async-storage@1.21.0 --legacy-peer-deps
-      - name: Set App Icon + Name اطلب - otlob
+      - name: Set Icon + Name اطلب - otlob - SAFE
         run: |
           pip install Pillow
           LOGO=$(find . -maxdepth 2 \( -name "logo.png" -o -name "logo.jpg" -o -name "IMG-*.jpg" -o -name "*.png" \) | grep -v project | head -n 1)
@@ -59,49 +59,62 @@ jobs:
               for res in pathlib.Path('android/app/src/main/res').glob(folder+'*'):
                   img.resize((size, size)).save(res / 'ic_launcher.png')
                   img.resize((size, size)).save(res / 'ic_launcher_round.png')
+          print('Icon Done')
           "
-          # الاسم بالضبط بدون اي اضافات: اطلب - otlob
-          STRINGS_FILE="android/app/src/main/res/values/strings.xml"
-          mkdir -p android/app/src/main/res/values
-          echo '<resources><string name="app_name">اطلب - otlob</string></resources>' > "$STRINGS_FILE"
-          echo "Name Set To: اطلب - otlob"
-      - name: FIX White Screen Crash - IMPORTANT
+          # تعديل الاسم بدون مسح باقي الأسطر - هذا هو الإصلاح حق BUILD FAILED
+          python3 -c "
+          import re, pathlib
+          p = pathlib.Path('android/app/src/main/res/values/strings.xml')
+          text = p.read_text() if p.exists() else '<resources></resources>'
+          if 'app_name' in text:
+              text = re.sub(r'<string name=\"app_name\">[^<]*</string>', '<string name=\"app_name\">اطلب - otlob</string>', text)
+          else:
+              text = text.replace('</resources>', '    <string name=\"app_name\">اطلب - otlob</string>\n</resources>')
+          p.write_text(text)
+          print('strings.xml:', text)
+          "
+      - name: FIX White Screen + FIX Build Failed - SUPPORT LOG
         run: |
           cd "$APP_DIR"
-          echo "=== 1. Show App Entry ==="
-          cat index.js 2>/dev/null | head -n 30 || cat App.tsx | head -n 30
-          echo "=== 2. Show app.json name ==="
+          echo "=== SUPPORT: App Entry ==="
+          cat index.js | head -n 20
           cat app.json
-          echo "=== 3. Show MainActivity ==="
+          echo "=== SUPPORT: MainActivity ==="
           cat $(find android -name "MainActivity.kt" | head -n 1)
-          echo "=== 4. Remove Manual BuildConfig - Let Gradle Generate It ==="
+          echo "=== FIX 1: Remove Manual BuildConfig ==="
           find android -name "BuildConfig.kt" -delete || true
-          echo "=== 5. Fix Component Name Match ==="
+          echo "=== FIX 2: Fix Component Name ==="
           python3 -c "
           import json, re, pathlib
           app_name = json.load(open('app.json'))['name']
-          print('app.json name =', app_name)
-          idx = pathlib.Path('index.js')
-          if idx.exists():
-              t = idx.read_text()
-              print('index.js:', t[:300])
           for p in pathlib.Path('android').rglob('MainActivity.kt'):
               text = p.read_text()
               text = re.sub(r'getMainComponentName\(\)[^{=]*[=\{][^\"\n]*\"[^\"]*\"', f'getMainComponentName(): String = \"{app_name}\"', text)
               p.write_text(text)
-              print('MainActivity fixed to:', app_name)
+              print('Fixed to:', app_name)
           "
-          echo "=== 6. Remove google-services plugin if json missing ==="
-          if [ ! -f "android/app/google-services.json" ]; then
-            echo "NO google-services.json - removing plugin so app does NOT crash"
-            find android -name "build.gradle*" -exec sed -i "/google-services/d" {} \;
-            find android -name "build.gradle.kts" -exec sed -i "/google-services/d" {} \;
+          echo "=== FIX 3: google-services - DO NOT DELETE IF JSON EXISTS ==="
+          if [ -f "android/app/google-services.json" ]; then
+            echo "FOUND - Keeping plugin, NOT deleting (this was causing BUILD FAILED)"
           else
-            echo "google-services.json FOUND - keeping plugin"
+            echo "NOT FOUND - Safe remove only plugin line"
+            find android -name "build.gradle*" -exec sed -i "/com.google.gms.google-services/d" {} \; || true
           fi
-          echo "=== 7. Check .env ==="
-          ls -la .env* || echo "NO .env file - if app needs API_URL it will white screen"
-          cat .env 2>/dev/null | head -n 20 || true
+          echo "=== FIX 4: .env - Cause of White Screen ==="
+          echo "--- What vars does app need? ---"
+          grep -rhoE "API_URL|BASE_URL|EXPO_PUBLIC_[A-Z_]+|Config\.[A-Z_]+" --include="*.ts" --include="*.tsx" --include="*.js" App.tsx src/ 2>/dev/null | sort -u | head -n 20 || true
+          if [ ! -f ".env" ]; then
+            echo "Creating .env - Change API_URL to your real server after test"
+            cat > .env <<EOF
+          API_URL=https://api.otlob.com
+          BASE_URL=https://api.otlob.com
+          EXPO_PUBLIC_API_URL=https://api.otlob.com
+          EOF
+            cat .env
+          else
+            echo ".env EXISTS"
+            cat .env | head -n 20
+          fi
       - name: Build APK
         run: |
           cd "$APP_DIR/android"
