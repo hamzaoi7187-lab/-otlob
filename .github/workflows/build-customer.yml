@@ -7,14 +7,35 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-      - name: List all files
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+      - name: Unzip project
         run: |
-          echo "=== ROOT ==="
-          ls -la
-          echo "=== ZIP ==="
-          ls -lh *.zip || echo "No zip in root"
-          echo "=== ALL FOLDERS ==="
-          find . -maxdepth 4 -type d | head -n 100
-          echo "=== ALL CONFIG FILES ==="
-          find . -name "*.json" | head -n 50
-          find . -name "capacitor*" | head -n 50
+          unzip -o otlob-native-final.zip -d project
+          find project -name "capacitor.config.ts" | head -n 20
+      - name: Find Customer app
+        run: |
+          APP_DIR=$(find project -name "capacitor.config.ts" | grep -v "/ios/" | grep -v "Driver" | grep -v "Merchant" | head -n 1 | xargs dirname)
+          echo "Found: $APP_DIR"
+          ls -la "$APP_DIR"
+          echo "APP_DIR=$APP_DIR" >> $GITHUB_ENV
+      - name: Install and Build APK
+        run: |
+          cd "$APP_DIR"
+          npm install
+          npx cap sync android
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: OtlobCustomer-APK
+          path: ${{ env.APP_DIR }}/android/app/build/outputs/apk/debug/*.apk
