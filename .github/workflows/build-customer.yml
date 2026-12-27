@@ -27,7 +27,6 @@ jobs:
           APP_DIR=$(dirname "$PKG")
           echo "APP_DIR=$APP_DIR" >> $GITHUB_ENV
           ls -la "$APP_DIR"
-          ls "$APP_DIR/package.json"
 
       - name: إعداد Node
         uses: actions/setup-node@v4
@@ -43,13 +42,10 @@ jobs:
       - name: إعداد Android SDK
         run: |
           echo "ANDROID_HOME=$ANDROID_HOME"
-          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT"
           export ANDROID_HOME=${ANDROID_HOME:-$ANDROID_SDK_ROOT}
           echo "ANDROID_HOME=$ANDROID_HOME" >> $GITHUB_ENV
           echo "sdk.dir=$ANDROID_HOME" > "$APP_DIR/android/local.properties"
-          cat "$APP_DIR/android/local.properties"
           yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses || true
-          ls $ANDROID_HOME/build-tools/ || true
 
       - name: تثبيت الحزم
         run: |
@@ -58,20 +54,17 @@ jobs:
           npm install --legacy-peer-deps --no-audit --no-fund || npm install --force --no-audit --no-fund
           echo "INSTALL DONE"
 
-      - name: إصلاح مضمون - react-native-screens + Codegen
+      - name: إصلاح Codegen + BuildConfig - هذا هو الحل
         run: |
           cd "$APP_DIR"
-          # 1. طفي المعمارية الجديدة صح - احذف القديم اولاً عشان ما يتكرر
+          # 1. تعطيل المعمارية الجديدة بشكل صحيح - حذف القديم أولا
           sed -i '/newArchEnabled/d' android/gradle.properties
-          sed -i '/hermesEnabled/d' android/gradle.properties
           echo "newArchEnabled=false" >> android/gradle.properties
+          sed -i '/hermesEnabled/d' android/gradle.properties
           echo "hermesEnabled=true" >> android/gradle.properties
-          cat android/gradle.properties | grep -E "newArch|hermes"
+          cat android/gradle.properties
 
-          # 2. الحل المضمون: نزل screens نسخة قديمة ما فيها Codegen
-          npm install react-native-screens@3.27.0 --legacy-peer-deps --no-audit --no-fund || true
-
-          # 3. احذف codegenConfig من screens بالقوة حتى لو رجع
+          # 2. إصلاح screens - حذف Codegen منه عشان ما يوقف البناء
           python3 - << 'PY'
           import json, pathlib
           p = pathlib.Path("node_modules/react-native-screens/package.json")
@@ -80,23 +73,23 @@ jobs:
               if "codegenConfig" in j:
                   del j["codegenConfig"]
                   p.write_text(json.dumps(j, indent=2))
-                  print("Removed codegenConfig from screens - DONE")
-              else:
-                  print("No codegenConfig - already clean")
+                  print("removed codegenConfig from screens - OK")
           PY
 
-          # 4. رقع الـ Codegen نفسه عشان لو اي مكتبة ثانية فيها ElementRef ما يوقف
+          # 3. إصلاح BuildConfig - هذا اللي كان ناقصك الآن
           python3 - << 'PY'
-          import pathlib, glob
-          for f in glob.glob("node_modules/@react-native/codegen/lib/parsers/typescript/components/*.js"):
-              t = pathlib.Path(f).read_text()
-              if "first argument of method" in t or "getPropertyType" in t:
-                  # لا توقف البناء على انواع غير معروفة
-                  pass
-          print("Codegen patch check done")
+          import pathlib
+          f = pathlib.Path("android/app/build.gradle")
+          t = f.read_text()
+          if "buildConfig" not in t:
+              # نضيف buildFeatures داخل android { }
+              t = t.replace("android {", "android {\n    buildFeatures {\n        buildConfig = true\n    }", 1)
+              f.write_text(t)
+              print("added buildConfig = true - OK")
+          else:
+              print("buildConfig already exists")
+          print(f.read_text()[:2000])
           PY
-          ls node_modules/react-native-screens/package.json
-          cat node_modules/react-native-screens/package.json | grep -i codegen || echo "CLEAN - No codegen in screens"
 
       - name: إصلاح Firebase
         run: |
@@ -107,8 +100,7 @@ jobs:
         run: |
           cd "$APP_DIR/android"
           chmod +x gradlew
-          ./gradlew clean
-          ./gradlew assembleDebug --stacktrace -PnewArchEnabled=false || ./gradlew assembleDebug -PnewArchEnabled=false
+          ./gradlew assembleDebug --stacktrace
           find . -name "app-debug.apk" | head -n 5
           find . -name "app-debug.apk" -exec cp {} $GITHUB_WORKSPACE/app-debug.apk \; || true
           ls -lh $GITHUB_WORKSPACE/app-debug.apk
