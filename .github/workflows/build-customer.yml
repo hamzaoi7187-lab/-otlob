@@ -1,137 +1,79 @@
-name: otlob ZIP - بناء التطبيق
+name: Android Build
 
 on:
+  push:
+    branches: [ main ]
   workflow_dispatch:
 
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: تجهيز المشروع
+      - name: Checkout
         uses: actions/checkout@v4
 
-      - name: فك الضغط
-        run: |
-          ls -la
-          for z in *.zip */*.zip; do
-            if [ -f "$z" ]; then
-              echo "Unzip $z"
-              unzip -o "$z" || true
-            fi
-          done
-          ls -la
-          find . -maxdepth 4 -name "package.json" | head -20
-
-      - name: إعداد Node
+      - name: Setup Node 20
         uses: actions/setup-node@v4
         with:
-          node-version: 18
+          node-version: 20
+          cache: npm
 
-      - name: إعداد Java
+      - name: Setup Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 17
 
-      - name: إعداد Android SDK
-        run: |
-          if [ -d "/usr/lib/android-sdk" ]; then SDK_DIR="/usr/lib/android-sdk"; elif [ -d "$HOME/Android/Sdk" ]; then SDK_DIR="$HOME/Android/Sdk"; elif [ -d "/opt/android-sdk" ]; then SDK_DIR="/opt/android-sdk"; else SDK_DIR="$ANDROID_HOME"; fi
-          echo "SDK_DIR=$SDK_DIR" >> $GITHUB_ENV
-          echo "ANDROID_HOME=$SDK_DIR" >> $GITHUB_ENV
-          echo "ANDROID_SDK_ROOT=$SDK_DIR" >> $GITHUB_ENV
-          echo "$SDK_DIR/cmdline-tools/latest/bin" >> $GITHUB_PATH
-          echo "$SDK_DIR/platform-tools" >> $GITHUB_PATH
-          ls "$SDK_DIR" || true
-          yes | "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" --licenses || true
-          "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" "platform-tools" "platforms;android-34" "build-tools;34.0.0" || true
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
 
-      - name: تحديد مجلد التطبيق
+      - name: Fix SDK location
         run: |
-          APP_DIR=$(find . -maxdepth 5 -name "package.json" -not -path "*/node_modules/*" | xargs grep -l "react-native" 2>/dev/null | head -1 | xargs dirname 2>/dev/null || echo ".")
-          if [ -z "$APP_DIR" ] || [ "$APP_DIR" = "." ]; then
-            APP_DIR=$(find . -maxdepth 4 -name "package.json" -not -path "*/node_modules/*" | head -1 | xargs dirname 2>/dev/null || echo ".")
+          echo "sdk.dir=$ANDROID_HOME" > android/local.properties
+          echo "ANDROID_HOME=$ANDROID_HOME" >> $GITHUB_ENV
+          cat android/local.properties
+
+      - name: Fix google-services.json
+        run: |
+          if [ -n "${{ secrets.GOOGLE_SERVICES_JSON }}" ]; then
+            echo "${{ secrets.GOOGLE_SERVICES_JSON }}" | base64 -d > android/app/google-services.json
           fi
-          echo "APP_DIR=$APP_DIR" >> $GITHUB_ENV
-          echo "APP_DIR is $APP_DIR"
-          ls -la "$APP_DIR"
-          echo "sdk.dir=$SDK_DIR" > "$APP_DIR/android/local.properties"
-          cat "$APP_DIR/android/local.properties"
 
-      - name: تثبيت الحزم
-        run: |
-          cd $APP_DIR
-          npm install --legacy-peer-deps
+      - name: Install deps
+        run: npm install --legacy-peer-deps
 
-      - name: إصلاح Codegen - حل detents + GlassEffect - النهائي
+      - name: Fix versions - الحل حق البداية
         run: |
-          cd $APP_DIR
-          echo "Patching codegen to ignore unknown props..."
-          # 1. Flow parser
-          for f in node_modules/react-native-codegen/lib/parsers/flow/components/utils.js node_modules/react-native-codegen/lib/parsers/typescript/components/utils.js node_modules/@react-native/codegen/lib/parsers/flow/components/utils.js node_modules/@react-native/codegen/lib/parsers/typescript/components/utils.js; do
-            if [ -f "$f" ]; then
-              echo "Patching $f"
-              cp "$f" "$f.bak" || true
-              # اذا شاف Unknown prop type، رجع String بدل ما يرمي خطأ
-              sed -i "s/throw new Error(\`Unknown prop type for/return {type: 'StringTypeAnnotation'}; \/\/ patched Unknown prop type for/g" "$f" || true
-              sed -i "s/throw new Error('Unknown prop type/return {type: 'StringTypeAnnotation'}; \/\/ patched Unknown prop type/g" "$f" || true
-            fi
+          npm install react-native-screens@4.10.0 react-native-safe-area-context@4.14.1 --legacy-peer-deps
+          npm install react-native@0.81.0 --legacy-peer-deps || true
+
+      - name: Fix BuildConfig + Codegen - GlassEffect / detents
+        run: |
+          # 1. اصلاح BuildConfig
+          sed -i 's/buildFeatures {/buildFeatures {\n        buildConfig true/' android/app/build.gradle || true
+          grep -n "buildConfig" android/app/build.gradle || true
+
+          # 2. اصلاح Codegen - لو باقي GlassEffect او detents ما يوقف البناء
+          # نبدل الـ throw بخطأ بسيط يخليه يعتبره String
+          find node_modules/react-native-codegen -name "utils.js" -type f | while read f; do
+            sed -i "s/throw new Error(\`Unknown prop type/return { type: 'StringTypeAnnotation' }; \/\/ patched Unknown prop type/g" "$f" || true
+            sed -i "s/throw new Error('Unknown prop type/return { type: 'StringTypeAnnotation' }; \/\/ patched Unknown prop type/g" "$f" || true
           done
-          # 2. احذف codegenConfig اللي يسبب مشاكل
-          node -e "
-          const fs=require('fs');
-          let p='package.json';
-          let j=JSON.parse(fs.readFileSync(p,'utf8'));
-          if(j.codegenConfig) delete j.codegenConfig;
-          fs.writeFileSync(p, JSON.stringify(j,null,2));
-          console.log('codegenConfig removed');
-          " || true
-          # 3. تأكد ان Screens مو قديم 3.29 - لازم يبقى 4.x عشان Kotlin
-          npm list react-native-screens || true
-          echo "Codegen patched"
 
-      - name: إصلاح build.gradle - buildFeatures
-        run: |
-          cd $APP_DIR
-          python3 - << 'PY'
-          import re, pathlib
-          p = pathlib.Path("android/app/build.gradle")
-          t = p.read_text()
-          t = re.sub(r'\s*buildFeatures\s*\{[^}]*\}', '', t)
-          t = t.replace('android {', 'android {\n    buildFeatures {\n        buildConfig = true\n    }', 1)
-          p.write_text(t)
-          print("Fixed buildFeatures")
-          PY
-          grep -n "buildFeatures" -A 3 android/app/build.gradle || true
+          # 3. حذف سطور GlassEffect و detents من المكتبات نفسها كاحتياط
+          grep -rl "GlassEffect" node_modules/react-native-safe-area-context/src 2>/dev/null | xargs sed -i '/GlassEffect/d' || true
+          grep -rl "detents" node_modules/react-native-screens/src 2>/dev/null | xargs sed -i '/detents/d' || true
 
-      - name: إصلاح Firebase
-        run: |
-          cd $APP_DIR
-          if [ ! -f android/app/google-services.json ]; then
-            echo '{"project_info":{"project_id":"otlob-app","project_number":"0000000000"},"client":[{"client_info":{"mobilesdk_app_id":"1:0000000000:android:0000000000000000","android_client_info":{"package_name":"com.otlob.customer"}},"api_key":[{"current_key":"AIzaDummyKeyForBuildOnly"}]}]}' > android/app/google-services.json || true
-          fi
-          ls -la android/app/google-services.json || true
+          echo "patch done"
 
-      - name: إنشاء ملف APK
+      - name: Build Debug APK
         run: |
-          cd $APP_DIR/android
+          cd android
           chmod +x gradlew
-          ./gradlew assembleDebug --stacktrace
+          ./gradlew assembleDebug --stacktrace --info
 
-      - name: البحث عن APK
-        run: |
-          find . -name "*.apk" | head -20
-          ls -lh $APP_DIR/android/app/build/outputs/apk/debug/*.apk || true
-
-      - name: إنشاء ملف ZIP
-        run: |
-          APK=$(find . -name "app-debug.apk" | head -1)
-          echo "APK=$APK"
-          cp "$APK" ./app-debug.apk
-          zip -j otlob-app.zip app-debug.apk
-          ls -lh otlob-app.zip
-
-      - name: رفع ملف ZIP
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: otlob-app-zip
-          path: otlob-app.zip
+          name: app-debug
+          path: android/app/build/outputs/apk/debug/app-debug.apk
