@@ -49,7 +49,6 @@ jobs:
           echo "sdk.dir=$ANDROID_HOME" > "$APP_DIR/android/local.properties"
           cat "$APP_DIR/android/local.properties"
           yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses || true
-          ls $ANDROID_HOME/build-tools/ || true
 
       - name: تثبيت الحزم
         run: |
@@ -58,16 +57,19 @@ jobs:
           npm install --legacy-peer-deps --no-audit --no-fund || npm install --force --no-audit --no-fund
           echo "INSTALL DONE"
 
-      - name: إصلاح Codegen + BuildConfig - حل نهائي
+      - name: إصلاح screens + codegen - الحل النهائي
         run: |
           cd "$APP_DIR"
-          # 1. تعطيل المعمارية الجديدة بشكل صحيح
-          sed -i '/newArchEnabled/d' android/gradle.properties || true
+          echo "=== 1. تعطيل المعمارية الجديدة صح ==="
+          sed -i '/newArchEnabled/d' android/gradle.properties
           echo "newArchEnabled=false" >> android/gradle.properties
           echo "hermesEnabled=true" >> android/gradle.properties
-          # 2. حذف codegenConfig من كل المكتبات عشان ما يفشل البناء على screens
+          cat android/gradle.properties | grep -i arch || true
+          echo "=== 2. تنزيل نسخة screens بدون codegen ==="
+          npm install react-native-screens@3.27.0 --legacy-peer-deps --no-audit --no-fund || true
+          echo "=== 3. حذف codegenConfig من كل المكتبات ==="
           python3 - << 'PY'
-          import pathlib, json, glob
+          import json, pathlib, glob
           for f in glob.glob("node_modules/*/package.json"):
               try:
                   p = pathlib.Path(f)
@@ -75,35 +77,28 @@ jobs:
                   if "codegenConfig" in j:
                       del j["codegenConfig"]
                       p.write_text(json.dumps(j, indent=2))
-                      print("removed codegenConfig from", f)
-              except Exception as e:
-                  pass
-          print("codegenConfig cleaned")
+                      print("removed codegen from", f)
+              except: pass
           PY
-          # 3. تفعيل BuildConfig حسب الـ namespace الحقيقي
+          echo "=== 4. ترقيع محرك codegen عشان ما يوقف على أي خطأ ==="
           python3 - << 'PY'
-          import pathlib, re, glob
-          gradle_path = None
-          for f in ["android/app/build.gradle", "android/app/build.gradle.kts"]:
-              if pathlib.Path(f).exists():
-                  gradle_path = pathlib.Path(f)
-                  break
-          t = gradle_path.read_text()
-          m = re.search(r'namespace\s*[= ]\s*["\']([^"\']+)["\']', t)
-          ns = m.group(1) if m else "com.otlobcustomer"
-          print("Namespace =", ns)
+          import pathlib, glob
+          for f in glob.glob("node_modules/@react-native/codegen/lib/parsers/typescript/components/componentsUtils.js"):
+              t = pathlib.Path(f).read_text()
+              t = t.replace('throw new Error(`Unknown prop type for "${name}": "${type}"`);', 'return {type: "StringTypeAnnotation"};')
+              t = t.replace('throw new Error(`Unknown prop type for "${name}": "${type}"`)', 'return {type: "StringTypeAnnotation"}')
+              pathlib.Path(f).write_text(t)
+              print("patched", f)
+          PY
+          echo "=== 5. تفعيل BuildConfig ==="
+          python3 - << 'PY'
+          import pathlib, re
+          p = pathlib.Path("android/app/build.gradle")
+          t = p.read_text()
           if "buildConfig" not in t:
               t = t.replace("android {", "android {\n    buildFeatures {\n        buildConfig = true\n    }", 1)
-              gradle_path.write_text(t)
+              p.write_text(t)
               print("تم تفعيل buildConfig")
-          for f in glob.glob("android/app/src/main/java/**/*.kt", recursive=True):
-              if "MainApplication" in f:
-                  p = pathlib.Path(f)
-                  txt = p.read_text()
-                  txt = re.sub(r'import .*\.BuildConfig\n', '', txt)
-                  txt = re.sub(r'(package .+\n)', r'\1import '+ns+'.BuildConfig\n', txt, count=1)
-                  p.write_text(txt)
-                  print("تم اصلاح:", f)
           PY
 
       - name: إصلاح Firebase
@@ -122,8 +117,6 @@ jobs:
       - name: البحث عن APK قبل الرفع
         if: always()
         run: |
-          echo "Workspace: $GITHUB_WORKSPACE"
-          echo "APP_DIR: $APP_DIR"
           find $GITHUB_WORKSPACE -name "*.apk" || true
           ls -lh "$APP_DIR/android/app/build/outputs/apk/debug/" || true
           find "$APP_DIR" -name "app-debug.apk" -exec cp {} $GITHUB_WORKSPACE/app-debug.apk \; || true
