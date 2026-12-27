@@ -1,79 +1,19 @@
-name: Android Build
+انا عندي مشروع React Native نسخة 0.81، وابغى بناء APK عن طريق GitHub Actions بدون ما اخرج من جيت هوب، وبدون تعقيد.
 
-on:
-  push:
-    branches: [ main ]
-  workflow_dispatch:
+مشاكلي اللي ابغى تحلها كلها في ملف واحد نهائي:
+1. خطأ SDK location not found - لازم الملف يكتشف ANDROID_HOME تلقائيا ويكتب android/local.properties صح
+2. خطأ Unknown prop type for "GlassEffect" في react-native-safe-area-context
+3. خطأ Unknown prop type for "detents" في react-native-screens
+4. خطأ Task ':react-native-screens:compileDebugKotlin' FAILED - لا ترجعني لـ screens 3.29.0 لانها تكسر Kotlin، خلي screens 4.x
+5. خطأ Dependencies lock file is not found - لا تستخدم cache: npm ولا npm ci لان ما عندي package-lock.json، استخدم npm install --legacy-peer-deps
+6. خطأ BuildConfig / buildFeatures - لازم تضيف buildFeatures { buildConfig = true } في android/app/build.gradle اذا كان ناقص
+7. ملف google-services.json عندي في Secrets باسم GOOGLE_SERVICES_JSON - فك تشفيره وانسخه لـ android/app/google-services.json
 
-jobs:
-  build:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Node 20
-        uses: actions/setup-node@v4
-        with:
-          node-version: 20
-          cache: npm
-
-      - name: Setup Java 17
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: 17
-
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Fix SDK location
-        run: |
-          echo "sdk.dir=$ANDROID_HOME" > android/local.properties
-          echo "ANDROID_HOME=$ANDROID_HOME" >> $GITHUB_ENV
-          cat android/local.properties
-
-      - name: Fix google-services.json
-        run: |
-          if [ -n "${{ secrets.GOOGLE_SERVICES_JSON }}" ]; then
-            echo "${{ secrets.GOOGLE_SERVICES_JSON }}" | base64 -d > android/app/google-services.json
-          fi
-
-      - name: Install deps
-        run: npm install --legacy-peer-deps
-
-      - name: Fix versions - الحل حق البداية
-        run: |
-          npm install react-native-screens@4.10.0 react-native-safe-area-context@4.14.1 --legacy-peer-deps
-          npm install react-native@0.81.0 --legacy-peer-deps || true
-
-      - name: Fix BuildConfig + Codegen - GlassEffect / detents
-        run: |
-          # 1. اصلاح BuildConfig
-          sed -i 's/buildFeatures {/buildFeatures {\n        buildConfig true/' android/app/build.gradle || true
-          grep -n "buildConfig" android/app/build.gradle || true
-
-          # 2. اصلاح Codegen - لو باقي GlassEffect او detents ما يوقف البناء
-          # نبدل الـ throw بخطأ بسيط يخليه يعتبره String
-          find node_modules/react-native-codegen -name "utils.js" -type f | while read f; do
-            sed -i "s/throw new Error(\`Unknown prop type/return { type: 'StringTypeAnnotation' }; \/\/ patched Unknown prop type/g" "$f" || true
-            sed -i "s/throw new Error('Unknown prop type/return { type: 'StringTypeAnnotation' }; \/\/ patched Unknown prop type/g" "$f" || true
-          done
-
-          # 3. حذف سطور GlassEffect و detents من المكتبات نفسها كاحتياط
-          grep -rl "GlassEffect" node_modules/react-native-safe-area-context/src 2>/dev/null | xargs sed -i '/GlassEffect/d' || true
-          grep -rl "detents" node_modules/react-native-screens/src 2>/dev/null | xargs sed -i '/detents/d' || true
-
-          echo "patch done"
-
-      - name: Build Debug APK
-        run: |
-          cd android
-          chmod +x gradlew
-          ./gradlew assembleDebug --stacktrace --info
-
-      - name: Upload APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: app-debug
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+المطلوب منك:
+- اعطني ملف واحد كامل جاهز للنسخ: .github/workflows/android.yml
+- بدون ما تشرح لي تعديلات متفرقة، وبدون ما تقول لي روح local
+- الملف لازم يشتغل من اول مرة على GitHub Actions ويطلع لي APK في Artifacts
+- استخدم Node 20 و Java 17
+- عالج مشكلة GlassEffect و detents عن طريق patch لـ react-native-codegen بحيث ما يرمي throw على Unknown prop type، بل يرجع StringTypeAnnotation
+- لا تطلب مني package-lock.json ولا تطلب مني انزل شي على جهازي
+- اخرج لي الملف كامل فقط، جاهز للصق
