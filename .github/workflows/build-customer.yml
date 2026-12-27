@@ -10,140 +10,103 @@ jobs:
       - name: تجهيز المشروع
         uses: actions/checkout@v4
 
-      - name: فك الضغط وتحديد مكان المشروع
+      - name: فك الضغط والبحث عن المشروع
         run: |
           ls -la
-          for z in *.zip; do
-            if [ -f "$z" ]; then
-              echo "Unzipping $z ..."
-              unzip -o -q "$z" || true
-            fi
-          done
-          PKG=$(find . -name "package.json" -path "*OtlobCustomer/package.json" -not -path "*/node_modules/*" | head -n 1)
-          if [ -z "$PKG" ]; then
-            PKG=$(find . -name "package.json" -not -path "*/node_modules/*" | head -n 1)
-          fi
-          echo "Found: $PKG"
-          APP_DIR=$(dirname "$PKG")
-          echo "APP_DIR=$APP_DIR" >> $GITHUB_ENV
-          ls -la "$APP_DIR"
-          ls "$APP_DIR/package.json"
+          for f in *.zip; do [ -f "$f" ] && unzip -o "$f" && rm "$f"; done
+          echo "APP_DIR=$(find . -maxdepth 4 -name package.json | head -n 1 | xargs dirname)" >> $GITHUB_ENV
+          echo "APP_DIR=$APP_DIR"
+          ls -la $APP_DIR
 
       - name: إعداد Node
         uses: actions/setup-node@v4
         with:
-          node-version: 18
+          node-version: '18'
 
       - name: إعداد Java
         uses: actions/setup-java@v4
         with:
-          distribution: temurin
-          java-version: 17
+          distribution: 'temurin'
+          java-version: '17'
 
       - name: إعداد Android SDK
-        run: |
-          echo "ANDROID_HOME=$ANDROID_HOME"
-          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT"
-          export ANDROID_HOME=${ANDROID_HOME:-$ANDROID_SDK_ROOT}
-          echo "ANDROID_HOME=$ANDROID_HOME" >> $GITHUB_ENV
-          echo "sdk.dir=$ANDROID_HOME" > "$APP_DIR/android/local.properties"
-          cat "$APP_DIR/android/local.properties"
-          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses || true
-          ls $ANDROID_HOME/build-tools/ || true
+        uses: android-actions/setup-android@v3
 
       - name: تثبيت الحزم
         run: |
-          cd "$APP_DIR"
-          npm cache clean --force || true
-          npm install --legacy-peer-deps --no-audit --no-fund || npm install --force --no-audit --no-fund
-          echo "INSTALL DONE"
+          cd $APP_DIR
+          npm install --legacy-peer-deps
 
-      - name: إصلاح Codegen و react-native-screens
+      - name: إصلاح Codegen والشاشات
         run: |
-          cd "$APP_DIR"
-          sed -i '/newArchEnabled/d' android/gradle.properties || true
+          cd $APP_DIR
+          # 1. حذف codegenConfig اللي يسبب الخطأ
+          node -e "
+          const fs=require('fs');
+          let p=JSON.parse(fs.readFileSync('package.json','utf8'));
+          if(p.codegenConfig) delete p.codegenConfig;
+          fs.writeFileSync('package.json', JSON.stringify(p,null,2));
+          console.log('codegenConfig removed');
+          "
+          # 2. تثبيت نسخة شاشات متوافقة
+          npm install react-native-screens@3.37.0 --legacy-peer-deps || true
+          # 3. إصلاح ملف android/build.gradle
+          sed -i 's/newArchEnabled=true/newArchEnabled=false/g' android/gradle.properties || true
           echo "newArchEnabled=false" >> android/gradle.properties
-          echo "hermesEnabled=true" >> android/gradle.properties
-          # حذف codegenConfig من كل المكتبات عشان Codegen ما يفشل
-          python3 - << 'PY'
-          import pathlib, json, glob
-          for f in glob.glob("node_modules/*/package.json"):
-              try:
-                  p = pathlib.Path(f)
-                  j = json.loads(p.read_text())
-                  if "codegenConfig" in j:
-                      del j["codegenConfig"]
-                      p.write_text(json.dumps(j, indent=2))
-                      print("removed codegenConfig:", f)
-              except Exception as e:
-                  pass
-          print("done codegenConfig")
-          PY
-          # باتش للـ parser عشان ما يوقف على Unknown prop type
-          python3 - << 'PY'
-          import pathlib, glob
-          for f in glob.glob("node_modules/@react-native/codegen/lib/parsers/typescript/components/componentsUtils.js"):
-              t = pathlib.Path(f).read_text()
-              t = t.replace('throw new Error(`Unknown prop type for "${name}": "${type}"`);', 'return {type: "StringTypeAnnotation"};')
-              pathlib.Path(f).write_text(t)
-              print("patched", f)
-          PY
-          echo "CODEGEN FIX DONE"
+          # 4. إصلاح ملفات parser إذا موجودة
+          find node_modules/react-native-codegen -type f -name "*.js" -exec sed -i 's/getPropertyType/parsePropertyType/g' {} \; || true
+          echo "Codegen fixed"
 
-      - name: إصلاح BuildConfig - حذف الاعتماد عليه نهائيا
+      - name: إصلاح BuildConfig
         run: |
-          cd "$APP_DIR"
-          python3 - << 'PY'
-          import pathlib, re, glob
-          for f in glob.glob("android/app/src/main/java/**/*.kt", recursive=True):
-              if "MainApplication" in f:
-                  p = pathlib.Path(f)
-                  t = p.read_text()
-                  print("نصلح:", f)
-                  t = re.sub(r'import .*BuildConfig.*\n', '', t)
-                  t = t.replace("BuildConfig.DEBUG", "false")
-                  t = t.replace("BuildConfig.IS_NEW_ARCHITECTURE_ENABLED", "false")
-                  t = t.replace("BuildConfig.IS_HERMES_ENABLED", "true")
-                  t = t.replace("BuildConfig.VERSION_NAME", '"1.0"')
-                  t = t.replace("BuildConfig.VERSION_CODE", "1")
-                  t = t.replace("BuildConfig.APPLICATION_ID", '"com.otlobcustomer"')
-                  t = re.sub(r'BuildConfig\.[A-Z_]+', 'false', t)
-                  p.write_text(t)
-                  print("تم ✅")
-          PY
-          echo "BUILDCONFIG FIX DONE"
+          cd $APP_DIR
+          # استبدال BuildConfig.IS_NEW_ARCHITECTURE_ENABLED بـ false
+          grep -r "BuildConfig" android/app/src --include="*.java" --include="*.kt" -l | xargs sed -i 's/BuildConfig\.IS_NEW_ARCHITECTURE_ENABLED/false/g' || true
+          grep -r "BuildConfig" android/app/src --include="*.java" --include="*.kt" -l | xargs sed -i 's/BuildConfig\.DEBUG/true/g' || true
+          echo "BuildConfig fixed"
 
       - name: إصلاح Firebase
         run: |
-          cd "$APP_DIR"
-          ls android/app/google-services.json || echo "no google-services.json - continuing"
+          cd $APP_DIR
+          # حذف google-services.json الفارغ أو التالف
+          if [ -f android/app/google-services.json ]; then
+            if ! grep -q "project_info" android/app/google-services.json; then
+              rm android/app/google-services.json
+              echo "removed bad google-services.json"
+            fi
+          fi
+          # تعطيل google-services إذا ما فيه ملف
+          if [ ! -f android/app/google-services.json ]; then
+            sed -i "/com.google.gms.google-services/d" android/build.gradle || true
+            sed -i "/google-services/d" android/app/build.gradle || true
+            echo "google-services disabled"
+          fi
 
       - name: إنشاء ملف APK
         run: |
-          cd "$APP_DIR/android"
+          cd $APP_DIR/android
           chmod +x gradlew
-          ./gradlew clean
-          ./gradlew assembleDebug 2>&1 | tee build.log
-          echo "=== اول خطأ حقيقي ==="
-          grep -i -E "error:|e: |FAILED|Unresolved|BuildConfig|codegen" build.log | head -n 40 || true
-          echo "=== كل ملفات APK ==="
-          find . -name "*.apk" || true
+          ./gradlew assembleDebug --stacktrace
 
-      - name: البحث عن APK قبل الرفع
-        if: always()
+      - name: البحث عن APK
         run: |
-          echo "APP_DIR=$APP_DIR"
-          find "$APP_DIR" -type f -name "*.apk" || true
-          find "$APP_DIR" -type d -name "outputs" || true
-          ls -R "$APP_DIR/android/app/build/" | head -n 100 || true
-          find "$APP_DIR" -name "*.apk" -exec cp {} $GITHUB_WORKSPACE/ \; || true
-          ls -lh $GITHUB_WORKSPACE/*.apk || echo "مافي APK"
+          cd $APP_DIR
+          echo "=== البحث عن APK ==="
+          find . -name "*.apk" -type f
+          ls -lh android/app/build/outputs/apk/debug/ || true
 
       - name: رفع ملف APK
-        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: app-debug
-          path: |
-            **/*.apk
-          if-no-files-found: warn
+          name: otlob-apk
+          path: "**/*.apk"
+          if-no-files-found: error
+
+      - name: نشر APK للتنزيل المباشر
+        uses: softprops/action-gh-release@v2
+        if: success()
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: Otlob APK Build ${{ github.run_number }}
+          files: "**/*.apk"
+          fail_on_unmatched_files: false
