@@ -43,11 +43,13 @@ jobs:
       - name: إعداد Android SDK
         run: |
           echo "ANDROID_HOME=$ANDROID_HOME"
+          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT"
           export ANDROID_HOME=${ANDROID_HOME:-$ANDROID_SDK_ROOT}
           echo "ANDROID_HOME=$ANDROID_HOME" >> $GITHUB_ENV
           echo "sdk.dir=$ANDROID_HOME" > "$APP_DIR/android/local.properties"
           cat "$APP_DIR/android/local.properties"
           yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses || true
+          ls $ANDROID_HOME/build-tools/ || true
 
       - name: تثبيت الحزم
         run: |
@@ -59,16 +61,13 @@ jobs:
       - name: إصلاح Codegen + BuildConfig - حل نهائي
         run: |
           cd "$APP_DIR"
-          echo "=== 1. تعطيل المعمارية الجديدة ==="
+          # 1. تعطيل المعمارية الجديدة بشكل صحيح
           sed -i '/newArchEnabled/d' android/gradle.properties || true
-          sed -i '/hermesEnabled/d' android/gradle.properties || true
           echo "newArchEnabled=false" >> android/gradle.properties
           echo "hermesEnabled=true" >> android/gradle.properties
-          cat android/gradle.properties
-          echo "=== 2. الغاء Codegen من كل المكتبات - هذا هو الحل المضمون لـ screens ==="
+          # 2. حذف codegenConfig من كل المكتبات عشان ما يفشل البناء على screens
           python3 - << 'PY'
           import pathlib, json, glob
-          count = 0
           for f in glob.glob("node_modules/*/package.json"):
               try:
                   p = pathlib.Path(f)
@@ -76,20 +75,12 @@ jobs:
                   if "codegenConfig" in j:
                       del j["codegenConfig"]
                       p.write_text(json.dumps(j, indent=2))
-                      count += 1
-                      print("removed codegenConfig:", f)
+                      print("removed codegenConfig from", f)
               except Exception as e:
                   pass
-          print(f"تم الغاء Codegen من {count} مكتبة")
-          # ترقيع محلل Codegen نفسه عشان ما يرمي خطأ على أي نوع غريب
-          import pathlib as pl
-          for f in glob.glob("node_modules/@react-native/codegen/lib/parsers/typescript/components/componentsUtils.js"):
-              t = pl.Path(f).read_text()
-              t = t.replace('throw new Error(`Unknown prop type', '/* patched */ return {type: "StringTypeAnnotation"}; // throw new Error(`Unknown prop type')
-              pl.Path(f).write_text(t)
-              print("patched codegen parser:", f)
+          print("codegenConfig cleaned")
           PY
-          echo "=== 3. اصلاح BuildConfig حسب الـ namespace الحقيقي ==="
+          # 3. تفعيل BuildConfig حسب الـ namespace الحقيقي
           python3 - << 'PY'
           import pathlib, re, glob
           gradle_path = None
@@ -98,14 +89,13 @@ jobs:
                   gradle_path = pathlib.Path(f)
                   break
           t = gradle_path.read_text()
-          print("Gradle:", gradle_path)
           m = re.search(r'namespace\s*[= ]\s*["\']([^"\']+)["\']', t)
           ns = m.group(1) if m else "com.otlobcustomer"
           print("Namespace =", ns)
           if "buildConfig" not in t:
               t = t.replace("android {", "android {\n    buildFeatures {\n        buildConfig = true\n    }", 1)
               gradle_path.write_text(t)
-              print("تم تفعيل buildConfig = true")
+              print("تم تفعيل buildConfig")
           for f in glob.glob("android/app/src/main/java/**/*.kt", recursive=True):
               if "MainApplication" in f:
                   p = pathlib.Path(f)
@@ -113,7 +103,7 @@ jobs:
                   txt = re.sub(r'import .*\.BuildConfig\n', '', txt)
                   txt = re.sub(r'(package .+\n)', r'\1import '+ns+'.BuildConfig\n', txt, count=1)
                   p.write_text(txt)
-                  print("تم اصلاح:", f, "->", ns + ".BuildConfig")
+                  print("تم اصلاح:", f)
           PY
 
       - name: إصلاح Firebase
@@ -126,15 +116,25 @@ jobs:
           cd "$APP_DIR/android"
           chmod +x gradlew
           ./gradlew clean
-          ./gradlew assembleDebug 2>&1 | tee build.log
-          echo "=== اول خطأ حقيقي ==="
-          grep -i -E "error:|e: |FAILED|Unresolved" build.log | head -n 30 || true
-          find . -name "app-debug.apk" -exec cp {} $GITHUB_WORKSPACE/app-debug.apk \; || true
-          ls -lh $GITHUB_WORKSPACE/app-debug.apk || echo "مافي APK"
+          ./gradlew assembleDebug --stacktrace
+          find . -name "app-debug.apk" | head -n 5
+
+      - name: البحث عن APK قبل الرفع
+        if: always()
+        run: |
+          echo "Workspace: $GITHUB_WORKSPACE"
+          echo "APP_DIR: $APP_DIR"
+          find $GITHUB_WORKSPACE -name "*.apk" || true
+          ls -lh "$APP_DIR/android/app/build/outputs/apk/debug/" || true
+          find "$APP_DIR" -name "app-debug.apk" -exec cp {} $GITHUB_WORKSPACE/app-debug.apk \; || true
+          ls -lh $GITHUB_WORKSPACE/*.apk || true
 
       - name: رفع ملف APK
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: app-debug
-          path: app-debug.apk
+          path: |
+            app-debug.apk
+            **/app-debug.apk
+          if-no-files-found: warn
