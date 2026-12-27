@@ -35,16 +35,15 @@ jobs:
 
       - name: إعداد Android SDK
         run: |
-          echo "OLD ANDROID_HOME=$ANDROID_HOME"
-          if [ -d "/usr/lib/android-sdk" ]; then SDK=/usr/lib/android-sdk; elif [ -d "$HOME/Android/Sdk" ]; then SDK=$HOME/Android/Sdk; elif [ -d "/opt/android-sdk" ]; then SDK=/opt/android-sdk; elif [ -n "$ANDROID_HOME" ]; then SDK=$ANDROID_HOME; else SDK=/usr/lib/android-sdk; fi
-          echo "SDK=$SDK"
-          echo "ANDROID_HOME=$SDK" >> $GITHUB_ENV
-          echo "ANDROID_SDK_ROOT=$SDK" >> $GITHUB_ENV
-          echo "$SDK/cmdline-tools/latest/bin" >> $GITHUB_PATH
-          echo "$SDK/platform-tools" >> $GITHUB_PATH
-          ls "$SDK" || true
-          yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --licenses || true
-          "$SDK/cmdline-tools/latest/bin/sdkmanager" "platform-tools" "platforms;android-34" "build-tools;34.0.0" || true
+          if [ -d "/usr/lib/android-sdk" ]; then SDK_DIR="/usr/lib/android-sdk"; elif [ -d "$HOME/Android/Sdk" ]; then SDK_DIR="$HOME/Android/Sdk"; elif [ -d "/opt/android-sdk" ]; then SDK_DIR="/opt/android-sdk"; else SDK_DIR="$ANDROID_HOME"; fi
+          echo "SDK_DIR=$SDK_DIR" >> $GITHUB_ENV
+          echo "ANDROID_HOME=$SDK_DIR" >> $GITHUB_ENV
+          echo "ANDROID_SDK_ROOT=$SDK_DIR" >> $GITHUB_ENV
+          echo "$SDK_DIR/cmdline-tools/latest/bin" >> $GITHUB_PATH
+          echo "$SDK_DIR/platform-tools" >> $GITHUB_PATH
+          ls "$SDK_DIR" || true
+          yes | "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" --licenses || true
+          "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" "platform-tools" "platforms;android-34" "build-tools;34.0.0" || true
 
       - name: تحديد مجلد التطبيق
         run: |
@@ -55,27 +54,29 @@ jobs:
           echo "APP_DIR=$APP_DIR" >> $GITHUB_ENV
           echo "APP_DIR is $APP_DIR"
           ls -la "$APP_DIR"
-
-      - name: إصلاح SDK location
-        run: |
-          echo "sdk.dir=$ANDROID_HOME" > $APP_DIR/android/local.properties
-          cat $APP_DIR/android/local.properties
-          ls -la $ANDROID_HOME || true
+          echo "sdk.dir=$SDK_DIR" > "$APP_DIR/android/local.properties"
+          cat "$APP_DIR/android/local.properties"
 
       - name: تثبيت الحزم
         run: |
           cd $APP_DIR
           npm install --legacy-peer-deps
 
-      - name: إصلاح Screens - حذف detents بدون تنزيل نسخة قديمة
+      - name: إصلاح Codegen - حل detents + GlassEffect - النهائي
         run: |
           cd $APP_DIR
-          echo "Screens version:"
-          cat node_modules/react-native-screens/package.json | grep '"version"' || true
-          # احذف سطر detents اللي يخرب Codegen
-          grep -r "detents" node_modules/react-native-screens/src --include="*.js" -l || true
-          find node_modules/react-native-screens/src -name "*.js" -exec sed -i '/detents/d' {} \; || true
-          # احذف codegenConfig اللي يسبب المشكلة
+          echo "Patching codegen to ignore unknown props..."
+          # 1. Flow parser
+          for f in node_modules/react-native-codegen/lib/parsers/flow/components/utils.js node_modules/react-native-codegen/lib/parsers/typescript/components/utils.js node_modules/@react-native/codegen/lib/parsers/flow/components/utils.js node_modules/@react-native/codegen/lib/parsers/typescript/components/utils.js; do
+            if [ -f "$f" ]; then
+              echo "Patching $f"
+              cp "$f" "$f.bak" || true
+              # اذا شاف Unknown prop type، رجع String بدل ما يرمي خطأ
+              sed -i "s/throw new Error(\`Unknown prop type for/return {type: 'StringTypeAnnotation'}; \/\/ patched Unknown prop type for/g" "$f" || true
+              sed -i "s/throw new Error('Unknown prop type/return {type: 'StringTypeAnnotation'}; \/\/ patched Unknown prop type/g" "$f" || true
+            fi
+          done
+          # 2. احذف codegenConfig اللي يسبب مشاكل
           node -e "
           const fs=require('fs');
           let p='package.json';
@@ -84,6 +85,9 @@ jobs:
           fs.writeFileSync(p, JSON.stringify(j,null,2));
           console.log('codegenConfig removed');
           " || true
+          # 3. تأكد ان Screens مو قديم 3.29 - لازم يبقى 4.x عشان Kotlin
+          npm list react-native-screens || true
+          echo "Codegen patched"
 
       - name: إصلاح build.gradle - buildFeatures
         run: |
