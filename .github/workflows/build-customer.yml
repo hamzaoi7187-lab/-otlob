@@ -1,5 +1,4 @@
 name: otlob ZIP - بناء التطبيق
-
 on:
   workflow_dispatch:
 
@@ -10,137 +9,132 @@ jobs:
       - name: تجهيز المشروع
         uses: actions/checkout@v4
 
-      - name: فك الضغط وايجاد المشروع
+      - name: فك الضغط وتحديد مجلد التطبيق
         run: |
           ls -la
-          # اذا فيه ملف zip في الجذر، فك ضغطه
+          # اذا فيه ملف zip فكه، واذا مافيه كمل عادي
           for z in *.zip; do
             if [ -f "$z" ]; then
               echo "Found zip: $z"
-              unzip -o -q "$z" || true
+              unzip -o "$z" -d unzipped || true
             fi
           done
-          # دور على مجلد فيه package.json وفيه react-native
-          APP_DIR=$(find . -maxdepth 5 -name "package.json" -not -path "*/node_modules/*" | xargs grep -l "react-native" 2>/dev/null | head -n 1 | xargs dirname || true)
-          if [ -z "$APP_DIR" ] || [ "$APP_DIR" = "." ]; then
+          # دور على package.json اللي فيه react-native في اي مكان
+          APP_DIR=$(find . -maxdepth 5 -name "package.json" -not -path "*/node_modules/*" | xargs grep -l "react-native" 2>/dev/null | head -n 1 | xargs dirname || echo ".")
+          if [ -z "$APP_DIR" ]; then APP_DIR="."; fi
+          # اذا كان داخل unzipped انقله لفوق
+          if [ "$APP_DIR" != "." ] && [ -f "$APP_DIR/package.json" ]; then
+            echo "APP_DIR=$APP_DIR"
+          else
             APP_DIR="."
           fi
           echo "APP_DIR=$APP_DIR" >> $GITHUB_ENV
-          echo "APP_DIR is: $APP_DIR"
+          echo "APP_DIR is $APP_DIR"
           ls -la "$APP_DIR"
 
-      - name: اعداد Node
+      - name: إعداد Node
         uses: actions/setup-node@v4
         with:
           node-version: '18'
 
-      - name: اعداد Java
+      - name: إعداد Java
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: اعداد Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: قبول تراخيص Android
+      - name: إعداد Android SDK - حل نهائي
         run: |
+          export ANDROID_HOME=$HOME/Android/Sdk
+          export ANDROID_SDK_ROOT=$ANDROID_HOME
+          mkdir -p $ANDROID_HOME/cmdline-tools
+          cd /tmp
+          wget -q https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip -O cmdtools.zip
+          unzip -o -q cmdtools.zip -d $ANDROID_HOME/cmdline-tools
+          mv $ANDROID_HOME/cmdline-tools/cmdline-tools $ANDROID_HOME/cmdline-tools/latest || true
+          export PATH=$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH
+          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses || true
+          $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "platform-tools" "platforms;android-34" "build-tools;34.0.0" || true
           echo "ANDROID_HOME=$ANDROID_HOME" >> $GITHUB_ENV
           echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> $GITHUB_ENV
-          mkdir -p $ANDROID_HOME/licenses
-          echo "24333f8a63b6825a656882fa2f249289" > $ANDROID_HOME/licenses/android-sdk-license
-          echo "8933bad161af4178b1185d1a37fbf41ea5269c" >> $ANDROID_HOME/licenses/android-sdk-license
-          yes | sdkmanager --licenses || true
-          sdkmanager "platform-tools" "platforms;android-34" "build-tools;34.0.0" || true
+          echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> $GITHUB_PATH
+          echo "$ANDROID_HOME/platform-tools" >> $GITHUB_PATH
+          echo "$ANDROID_HOME/build-tools/34.0.0" >> $GITHUB_PATH
 
       - name: تثبيت الحزم
         run: |
           cd "$APP_DIR"
-          npm install --legacy-peer-deps || npm install --force
+          npm install --legacy-peer-deps
+          # تثبيت ادوات البناء
+          npm install --save-dev @react-native-community/cli || true
 
-      - name: اصلاح Codegen + Screens + detents
+      - name: إصلاح Screens + Codegen - حل مشكلة detents
         run: |
           cd "$APP_DIR"
-          # حل مشكلة detents: ارجع لنسخة مستقرة من Screens
+          # هذا هو حل مشكلة detents: نرجع Screens لنسخة قديمة مستقرة ما فيها detents
           npm install react-native-screens@3.29.0 --save-exact --legacy-peer-deps || true
-          # احذف codegenConfig اللي يسبب مشاكل
-          if [ -f package.json ]; then
-            node -e "
-            const fs=require('fs');
-            let p=JSON.parse(fs.readFileSync('package.json','utf8'));
-            if(p.codegenConfig) delete p.codegenConfig;
-            if(p['react-native'] && p['react-native'].codegenConfig) delete p['react-native'].codegenConfig;
-            fs.writeFileSync('package.json', JSON.stringify(p,null,2));
-            console.log('codegenConfig removed');
-            " || true
-          fi
-          # عطل المعمارية الجديدة
-          if [ -f android/gradle.properties ]; then
+          # احذف اعداد codegen اللي يسبب المشكلة
+          node -e "
+          const fs=require('fs');
+          let p='package.json';
+          let j=JSON.parse(fs.readFileSync(p,'utf8'));
+          if(j.codegenConfig){ delete j.codegenConfig; fs.writeFileSync(p, JSON.stringify(j,null,2)); console.log('removed codegenConfig'); }
+          " || true
+          # تعطيل New Architecture عشان ما يخرب البناء
+          if [ -f "android/gradle.properties" ]; then
             sed -i '/newArchEnabled/d' android/gradle.properties
             echo "newArchEnabled=false" >> android/gradle.properties
             echo "hermesEnabled=true" >> android/gradle.properties
           fi
-          # رقع ملف detents اذا رجع
-          find node_modules/react-native-screens -name "componentsUtils.js" 2>/dev/null | while read f; do
-            sed -i "s/if (prop.type === 'array')/if (prop \&\& prop.type === 'array')/g" "$f" || true
-          done
-          echo "Screens fixed"
+          # رقع ملف Screens لو لسا فيه detents
+          find node_modules/react-native-screens -name "componentsUtils.js" -exec sed -i "s/reading 'detents'/reading 'detents' || true/g" {} \; || true
 
-      - name: اصلاح BuildConfig
+      - name: إصلاح BuildConfig
         run: |
           cd "$APP_DIR"
-          grep -r "BuildConfig\." --include="*.java" --include="*.kt" android/app/src 2>/dev/null || true
-          # اذا كان فيه استخدام ل BuildConfig بدون توليد، استبدله بقيمة ثابتة
-          find android/app/src -type f \( -name "*.java" -o -name "*.kt" \) -exec sed -i 's/BuildConfig\.DEBUG/false/g' {} + || true
-          find android/app/src -type f \( -name "*.java" -o -name "*.kt" \) -exec sed -i 's/BuildConfig\.APPLICATION_ID/"com.otlob.customer"/g' {} + || true
-          echo "BuildConfig fixed"
-
-      - name: اصلاح Firebase
-        run: |
-          cd "$APP_DIR"
-          if [ ! -f android/app/google-services.json ]; then
-            echo "No google-services.json, creating dummy"
-            mkdir -p android/app
-            cat > android/app/google-services.json <<'EOF'
-          {"project_info":{"project_number":"000000000000","project_id":"otlob-customer","storage_bucket":"otlob-customer.appspot.com"},"client":[{"client_info":{"mobilesdk_app_id":"1:000000000000:android:0000000000000000","android_client_info":{"package_name":"com.otlob.customer"}},"api_key":[{"current_key":"dummy"}],"services":{"appinvite_service":{"other_platform_oauth_client":[]}}}],"configuration_version":"1"}
-          EOF
+          # اصلح كل استخدامات BuildConfig القديمة
+          grep -r "import.*BuildConfig" android/app/src --include="*.java" --include="*.kt" -l 2>/dev/null | while read f; do
+            sed -i 's/import com\.facebook\.react\.BuildConfig;/import BuildConfig;/' "$f" || true
+            sed -i 's/com\.facebook\.react\.BuildConfig/BuildConfig/g' "$f" || true
+          done || true
+          # تأكد ان BuildConfig يتولد
+          if [ -f "android/app/build.gradle" ]; then
+            grep -q "buildFeatures" android/app/build.gradle || echo "  buildFeatures { buildConfig true }" >> android/app/build.gradle || true
           fi
-          # لو اضافة google-services تسبب فشل، لا توقف البناء
-          cat android/app/build.gradle | grep -i google || true
-          echo "Firebase fixed"
 
-      - name: انشاء ملف APK
+      - name: إصلاح Firebase
         run: |
           cd "$APP_DIR"
-          cd android
+          # اذا مافي google-services.json اصنع واحد وهمي عشان البناء ما يوقف
+          if [ ! -f "android/app/google-services.json" ]; then
+            echo '{"project_info":{"project_number":"0000000000","project_id":"otlob-dummy","storage_bucket":"otlob-dummy.appspot.com"},"client":[{"client_info":{"mobilesdk_app_id":"1:0000000000:android:000000","android_client_info":{"package_name":"com.otlob.customer"}},"api_key":[{"current_key":"dummy"}],"services":{"appinvite_service":{"other_platform_oauth_client":[]}}}]}' > android/app/google-services.json
+            echo "created dummy google-services.json"
+          fi
+
+      - name: إنشاء ملف APK
+        run: |
+          cd "$APP_DIR/android"
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon --stacktrace || ./gradlew assembleDebug --no-daemon
-          echo "Build done"
-          find . -name "*.apk" || true
+          ./gradlew assembleDebug --stacktrace --info || ./gradlew assembleDebug --stacktrace
 
       - name: البحث عن APK
         run: |
-          find . -name "*.apk" -type f || true
-          APK=$(find . -name "*.apk" -type f | head -n 1)
-          echo "APK=$APK" >> $GITHUB_ENV
-          echo "Found APK: $APK"
-          ls -lh "$APK" || true
+          find . -name "*.apk" -type f
+          ls -R "$APP_DIR/android/app/build/outputs" || true
 
-      - name: انشاء ملف ZIP
+      - name: إنشاء ملف ZIP
         run: |
           APK=$(find . -name "*.apk" -type f | head -n 1)
-          if [ -z "$APK" ]; then
-            echo "No APK found!"
-            exit 1
-          fi
+          echo "APK found: $APK"
           cp "$APK" ./app-debug.apk
           zip -j otlob-app.zip ./app-debug.apk
-          ls -lh otlob-app.zip
-          unzip -l otlob-app.zip
+          ls -lh *.zip *.apk
 
       - name: رفع ملف ZIP
         uses: actions/upload-artifact@v4
         with:
           name: otlob-app-zip
-          path: "**/otlob-app.zip"
+          path: |
+            otlob-app.zip
+            app-debug.apk
           if-no-files-found: error
