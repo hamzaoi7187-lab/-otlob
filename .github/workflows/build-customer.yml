@@ -26,7 +26,6 @@ jobs:
           echo "Found: $PKG"
           APP_DIR=$(dirname "$PKG")
           echo "APP_DIR=$APP_DIR" >> $GITHUB_ENV
-          echo "APP_DIR=$APP_DIR"
           ls -la "$APP_DIR"
           ls "$APP_DIR/package.json"
 
@@ -59,17 +58,15 @@ jobs:
           npm install --legacy-peer-deps --no-audit --no-fund || npm install --force --no-audit --no-fund
           echo "INSTALL DONE"
 
-      - name: إصلاح Codegen - حذف codegen من screens نهائيا
+      - name: إصلاح Codegen و react-native-screens
         run: |
           cd "$APP_DIR"
-          # 1. تعطيل المعمارية الجديدة بشكل صحيح
           sed -i '/newArchEnabled/d' android/gradle.properties || true
           echo "newArchEnabled=false" >> android/gradle.properties
           echo "hermesEnabled=true" >> android/gradle.properties
-          cat android/gradle.properties | grep -E "newArch|hermes" || true
-          # 2. حذف codegenConfig من كل المكتبات - هذا اللي كان يوقف البناء
+          # حذف codegenConfig من كل المكتبات عشان Codegen ما يفشل
           python3 - << 'PY'
-          import json, pathlib, glob
+          import pathlib, json, glob
           for f in glob.glob("node_modules/*/package.json"):
               try:
                   p = pathlib.Path(f)
@@ -80,18 +77,18 @@ jobs:
                       print("removed codegenConfig:", f)
               except Exception as e:
                   pass
-          print("DONE remove codegenConfig")
+          print("done codegenConfig")
           PY
-          # 3. ترقيع محلل Codegen عشان ما يرمي خطأ Unknown prop type
+          # باتش للـ parser عشان ما يوقف على Unknown prop type
           python3 - << 'PY'
           import pathlib, glob
           for f in glob.glob("node_modules/@react-native/codegen/lib/parsers/typescript/components/componentsUtils.js"):
               t = pathlib.Path(f).read_text()
               t = t.replace('throw new Error(`Unknown prop type for "${name}": "${type}"`);', 'return {type: "StringTypeAnnotation"};')
-              t = t.replace('throw new Error(`Unknown prop type for "${name}": "${type}"`)', 'return {type: "StringTypeAnnotation"}')
               pathlib.Path(f).write_text(t)
               print("patched", f)
           PY
+          echo "CODEGEN FIX DONE"
 
       - name: إصلاح BuildConfig - حذف الاعتماد عليه نهائيا
         run: |
@@ -112,8 +109,9 @@ jobs:
                   t = t.replace("BuildConfig.APPLICATION_ID", '"com.otlobcustomer"')
                   t = re.sub(r'BuildConfig\.[A-Z_]+', 'false', t)
                   p.write_text(t)
-                  print("تم BuildConfig ✅")
+                  print("تم ✅")
           PY
+          echo "BUILDCONFIG FIX DONE"
 
       - name: إصلاح Firebase
         run: |
@@ -128,18 +126,18 @@ jobs:
           ./gradlew assembleDebug 2>&1 | tee build.log
           echo "=== اول خطأ حقيقي ==="
           grep -i -E "error:|e: |FAILED|Unresolved|BuildConfig|codegen" build.log | head -n 40 || true
-          find . -name "app-debug.apk" -exec cp {} $GITHUB_WORKSPACE/app-debug.apk \; || true
-          ls -lh $GITHUB_WORKSPACE/app-debug.apk || echo "مافي APK - البناء فشل"
+          echo "=== كل ملفات APK ==="
+          find . -name "*.apk" || true
 
       - name: البحث عن APK قبل الرفع
         if: always()
         run: |
-          echo "Workspace: $GITHUB_WORKSPACE"
-          echo "APP_DIR: $APP_DIR"
-          find $GITHUB_WORKSPACE -name "*.apk" || true
-          ls -lh "$APP_DIR/android/app/build/outputs/apk/debug/" || true
-          find "$APP_DIR" -name "app-debug.apk" -exec cp {} $GITHUB_WORKSPACE/app-debug.apk \; || true
-          ls -lh $GITHUB_WORKSPACE/*.apk || true
+          echo "APP_DIR=$APP_DIR"
+          find "$APP_DIR" -type f -name "*.apk" || true
+          find "$APP_DIR" -type d -name "outputs" || true
+          ls -R "$APP_DIR/android/app/build/" | head -n 100 || true
+          find "$APP_DIR" -name "*.apk" -exec cp {} $GITHUB_WORKSPACE/ \; || true
+          ls -lh $GITHUB_WORKSPACE/*.apk || echo "مافي APK"
 
       - name: رفع ملف APK
         if: always()
@@ -147,6 +145,5 @@ jobs:
         with:
           name: app-debug
           path: |
-            app-debug.apk
-            **/app-debug.apk
+            **/*.apk
           if-no-files-found: warn
