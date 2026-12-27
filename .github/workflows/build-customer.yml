@@ -1,4 +1,4 @@
-name: بناء ZIP - اطلب
+name: otlob ZIP - بناء التطبيق
 
 on:
   workflow_dispatch:
@@ -12,92 +12,98 @@ jobs:
 
       - name: فك الضغط
         run: |
-          ls -lh
-          echo "--- الملفات الموجودة ---"
-          find . -maxdepth 2 -type f | head -n 100
-          ZIP_FILE=$(find . -maxdepth 2 -type f -name "*.zip" | head -n 1)
-          echo "ZIP_FILE=$ZIP_FILE"
-          if [ -z "$ZIP_FILE" ]; then echo "مافي ملف ZIP"; exit 1; fi
-          mkdir -p app-src
-          unzip -o "$ZIP_FILE" -d app-src
-          echo "--- بعد فك الضغط ---"
-          ls -R app-src | head -n 100
-          # اذا كان المشروع داخل مجلد واحد، ندخل داخله
-          if [ -f "app-src/package.json" ]; then echo "APP_DIR=app-src" >> $GITHUB_ENV; else INNER=$(find app-src -maxdepth 2 -name "package.json" | head -n 1 | xargs dirname); echo "APP_DIR=$INNER" >> $GITHUB_ENV; echo "INNER=$INNER"; fi
+          ls -la
+          # إذا فيه ملف ZIP فكّه، وإذا المشروع مفكوك أصلاً كمّل عادي
+          ZIP_FILE=$(ls *.zip 2>/dev/null | head -n 1 || true)
+          if [ -n "$ZIP_FILE" ]; then
+            echo "Found zip: $ZIP_FILE"
+            unzip -o "$ZIP_FILE"
+          fi
+          ls -la
+          # دور على مجلد المشروع الصحيح - اللي فيه package.json و android
+          APP_DIR=$(find . -maxdepth 4 -name "package.json" -not -path "*/node_modules/*" | head -n 1 | xargs dirname)
+          if [ -z "$APP_DIR" ]; then APP_DIR="."; fi
+          # إذا كان داخل مجلد مضاعف مثل otlob-native-final./otlob-native
+          if [ -d "$APP_DIR/otlob-native-final" ]; then APP_DIR="$APP_DIR/otlob-native-final"; fi
+          if [ -d "$APP_DIR/otlob-native" ]; then APP_DIR="$APP_DIR/otlob-native"; fi
+          echo "APP_DIR=$APP_DIR" >> $GITHUB_ENV
           echo "APP_DIR=$APP_DIR"
-          ls -lh $APP_DIR
+          ls -la "$APP_DIR"
 
       - name: إعداد Node
         uses: actions/setup-node@v4
         with:
-          node-version: '18'
+          node-version: 18
 
       - name: إعداد Java
         uses: actions/setup-java@v4
         with:
-          distribution: 'temurin'
-          java-version: '17'
+          distribution: temurin
+          java-version: 17
 
       - name: إعداد Android SDK
         uses: android-actions/setup-android@v3
 
       - name: تثبيت الحزم
+        working-directory: ${{ env.APP_DIR }}
         run: |
-          cd $APP_DIR
-          npm install --legacy-peer-deps || npm install --force
-          ls -lh
+          npm install --legacy-peer-deps
 
-      - name: إصلاح Codegen + Screens
+      - name: إصلاح Codegen + Screens - حل مشكلة detents
+        working-directory: ${{ env.APP_DIR }}
         run: |
-          cd $APP_DIR
-          # حذف codegenConfig من package.json عشان ما يعلق البناء
-          node -e "let p=require('./package.json'); if(p.codegenConfig) delete p.codegenConfig; require('fs').writeFileSync('package.json', JSON.stringify(p,null,2))"
-          # تثبيت screens نسخة ثابتة
-          npm install react-native-screens@3.29.0 --legacy-peer-deps || true
-          # تعطيل New Architecture
-          echo "newArchEnabled=false" >> android/gradle.properties || true
-          echo "hermesEnabled=true" >> android/gradle.properties || true
-          cat android/gradle.properties
+          # 1. هذا هو الحل حق خطأ detents - ننزل نسخة ثابتة قديمة
+          npm install react-native-screens@3.29.0 --save-exact --legacy-peer-deps
+          # 2. قفل الـ New Architecture عشان Codegen ما يخرب
+          sed -i 's/newArchEnabled=true/newArchEnabled=false/g' android/gradle.properties || true
+          echo "newArchEnabled=false" >> android/gradle.properties
+          # 3. احذف أي codegenConfig قديم يخرب البناء
+          node -e "
+          const fs=require('fs');
+          let p='package.json';
+          let j=JSON.parse(fs.readFileSync(p,'utf8'));
+          if(j.codegenConfig){ delete j.codegenConfig; fs.writeFileSync(p, JSON.stringify(j,null,2)); console.log('removed codegenConfig'); }
+          " || true
 
       - name: إصلاح BuildConfig
+        working-directory: ${{ env.APP_DIR }}
         run: |
-          cd $APP_DIR
-          # إصلاح مشكلة BuildConfig في المكتبات القديمة
-          find node_modules -type f -name "*.java" -exec sed -i 's/import com.facebook.react.BuildConfig;/import BuildConfig;/' {} \; || true
-          find android -type f -name "*.java" -exec sed -i 's/import com.facebook.react.BuildConfig;/import BuildConfig;/' {} \; || true
-          echo "تم إصلاح BuildConfig"
+          # BuildConfig صار في مكان ثاني في Gradle الجديد، نصلح الاستيراد
+          grep -r "import com.facebook.react.BuildConfig" --include="*.java" --include="*.kt" -l android/app/src || true
+          find android/app/src -type f \( -name "*.java" -o -name "*.kt" \) -exec sed -i 's/import com.facebook.react.BuildConfig/import com.otlob.customer.BuildConfig/g' {} \; || true
+          # إذا كان اسم الحزمة غير، حاول تكتشفه
+          PKG=$(grep -m1 "applicationId" android/app/build.gradle | sed 's/.*\"\(.*\)\".*/\1/' || echo "com.otlob.customer")
+          echo "Package: $PKG"
+          find android/app/src -type f \( -name "*.java" -o -name "*.kt" \) -exec sed -i "s/import com.facebook.react.BuildConfig/import $PKG.BuildConfig/g" {} \; || true
 
       - name: إصلاح Firebase
+        working-directory: ${{ env.APP_DIR }}
         run: |
-          cd $APP_DIR
-          if [ ! -f "android/app/google-services.json" ]; then echo "مافي google-services.json، بنتخطى Firebase"; else echo "موجود google-services.json"; fi
-          # التأكد ان google-services موجود في build.gradle
-          grep -r "google-services" android/build.gradle || echo "google-services غير موجود في build.gradle"
-          echo "تم"
+          if [ ! -f android/app/google-services.json ]; then
+            echo "No google-services.json - creating dummy for build"
+            echo '{"project_info":{"project_number":"0","project_id":"otlob-dummy","storage_bucket":"otlob-dummy.appspot.com"},"client":[{"client_info":{"mobilesdk_app_id":"1:0:android:000","android_client_info":{"package_name":"com.otlob.customer"}},"api_key":[{"current_key":"dummy"}],"services":{"appinvite_service":{"other_platform_oauth_client":[]}}}]}' > android/app/google-services.json
+          fi
+          cat android/app/build.gradle | grep -q "google-services" || echo "google-services plugin missing, continuing"
 
       - name: إنشاء ملف APK
+        working-directory: ${{ env.APP_DIR }}
         run: |
-          cd $APP_DIR/android
+          cd android
           chmod +x gradlew
-          ./gradlew assembleDebug --stacktrace
-          echo "--- نتيجة البناء ---"
-          find . -name "*.apk" || true
-          ls -lh app/build/outputs/apk/debug/ || true
+          ./gradlew assembleDebug --stacktrace --info || ./gradlew assembleDebug --stacktrace
 
       - name: البحث عن APK
         run: |
-          find $APP_DIR -name "*.apk" -exec cp {} $GITHUB_WORKSPACE/ \; || true
-          ls -lh $GITHUB_WORKSPACE/*.apk || echo "مافي APK"
+          find . -name "*.apk" -type f || true
+          ls -R ${{ env.APP_DIR }}/android/app/build/outputs || true
 
-      - name: عمل ملف ZIP
+      - name: إنشاء ملف ZIP
         run: |
-          cd $GITHUB_WORKSPACE
-          ls -lh *.apk
-          APK_FILE=$(ls *.apk | head -n 1)
-          echo "APK_FILE=$APK_FILE"
-          zip -j otlob-app.zip "$APK_FILE"
-          ls -lh otlob-app.zip
-          echo "الآن اذا فكيت الضغط بيظهر لك التطبيق $APK_FILE"
+          APK_PATH=$(find . -name "*.apk" -type f | head -n 1)
+          echo "APK: $APK_PATH"
+          cp "$APK_PATH" ./app-debug.apk
+          zip -j otlob-app.zip app-debug.apk
+          ls -lh *.zip *.apk
 
       - name: رفع ملف ZIP
         uses: actions/upload-artifact@v4
