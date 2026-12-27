@@ -33,15 +33,23 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      - name: إعداد Android SDK
+      - name: إعداد Android SDK + إصلاح SDK location
         run: |
-          echo "ANDROID_HOME=/usr/lib/android-sdk" >> $GITHUB_ENV
-          echo "ANDROID_SDK_ROOT=/usr/lib/android-sdk" >> $GITHUB_ENV
-          echo "/usr/lib/android-sdk/cmdline-tools/latest/bin" >> $GITHUB_PATH
-          echo "/usr/lib/android-sdk/platform-tools" >> $GITHUB_PATH
-          ls /usr/lib/android-sdk || true
-          yes | /usr/lib/android-sdk/cmdline-tools/latest/bin/sdkmanager --licenses || true
-          /usr/lib/android-sdk/cmdline-tools/latest/bin/sdkmanager "platform-tools" "platforms;android-34" "build-tools;34.0.0" || true
+          echo "OLD ANDROID_HOME=$ANDROID_HOME"
+          if [ -d "/usr/lib/android-sdk" ]; then SDK="/usr/lib/android-sdk";
+          elif [ -d "$HOME/Android/Sdk" ]; then SDK="$HOME/Android/Sdk";
+          elif [ -d "/opt/android-sdk" ]; then SDK="/opt/android-sdk";
+          elif [ -n "$ANDROID_HOME" ] && [ -d "$ANDROID_HOME" ]; then SDK="$ANDROID_HOME";
+          else SDK="/usr/lib/android-sdk"; fi
+          echo "SDK found: $SDK"
+          ls "$SDK" || true
+          echo "ANDROID_HOME=$SDK" >> $GITHUB_ENV
+          echo "ANDROID_SDK_ROOT=$SDK" >> $GITHUB_ENV
+          echo "$SDK/cmdline-tools/latest/bin" >> $GITHUB_PATH
+          echo "$SDK/platform-tools" >> $GITHUB_PATH
+          yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --licenses || true
+          "$SDK/cmdline-tools/latest/bin/sdkmanager" "platform-tools" "platforms;android-34" "build-tools;34.0.0" || true
+          echo "SDK_DIR=$SDK" >> $GITHUB_ENV
 
       - name: تحديد مجلد التطبيق
         run: |
@@ -71,25 +79,21 @@ jobs:
           console.log('codegenConfig removed');
           " || true
 
-      - name: إصلاح build.gradle - buildFeatures
+      - name: إصلاح build.gradle + SDK location + Firebase
         run: |
           cd $APP_DIR
+          echo "sdk.dir=$SDK_DIR" > android/local.properties
+          cat android/local.properties
           python3 - << 'PY'
           import re, pathlib
           p = pathlib.Path("android/app/build.gradle")
           t = p.read_text()
-          # احذف كل buildFeatures القديم، سواء جوا أو برا
           t = re.sub(r'\s*buildFeatures\s*\{[^}]*\}', '', t)
-          # ضيفه صح جوا android {
           t = t.replace('android {', 'android {\n    buildFeatures {\n        buildConfig = true\n    }', 1)
           p.write_text(t)
           print("Fixed buildFeatures")
           PY
           grep -n "buildFeatures" -A 3 android/app/build.gradle || true
-
-      - name: إصلاح Firebase
-        run: |
-          cd $APP_DIR
           if [ ! -f android/app/google-services.json ]; then
             echo '{"project_info":{"project_id":"otlob-app","project_number":"0000000000"},"client":[{"client_info":{"mobilesdk_app_id":"1:0000000000:android:0000000000000000","android_client_info":{"package_name":"com.otlob.customer"}},"api_key":[{"current_key":"AIzaDummyKeyForBuildOnly"}]}]}' > android/app/google-services.json || true
           fi
@@ -98,6 +102,7 @@ jobs:
       - name: إنشاء ملف APK
         run: |
           cd $APP_DIR/android
+          cat local.properties
           chmod +x gradlew
           ./gradlew assembleDebug --stacktrace
 
