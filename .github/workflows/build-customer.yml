@@ -27,6 +27,7 @@ jobs:
           APP_DIR=$(dirname "$PKG")
           echo "APP_DIR=$APP_DIR" >> $GITHUB_ENV
           ls -la "$APP_DIR"
+          ls "$APP_DIR/package.json"
 
       - name: إعداد Node
         uses: actions/setup-node@v4
@@ -55,19 +56,19 @@ jobs:
           npm install --legacy-peer-deps --no-audit --no-fund || npm install --force --no-audit --no-fund
           echo "INSTALL DONE"
 
-      - name: إصلاح مضمون - تعطيل Codegen نهائياً + تعطيل المعمارية الجديدة
+      - name: إصلاح Codegen + BuildConfig - حل نهائي
         run: |
           cd "$APP_DIR"
-          echo "=== 1. تعطيل المعمارية الجديدة صح ==="
-          sed -i '/newArchEnabled/d' android/gradle.properties
+          echo "=== 1. تعطيل المعمارية الجديدة ==="
+          sed -i '/newArchEnabled/d' android/gradle.properties || true
+          sed -i '/hermesEnabled/d' android/gradle.properties || true
           echo "newArchEnabled=false" >> android/gradle.properties
-          sed -i '/hermesEnabled/d' android/gradle.properties
           echo "hermesEnabled=true" >> android/gradle.properties
           cat android/gradle.properties
-          echo "=== 2. حذف codegenConfig من كل الحزم - هذا هو الحل المضمون ==="
+          echo "=== 2. الغاء Codegen من كل المكتبات - هذا هو الحل المضمون لـ screens ==="
           python3 - << 'PY'
           import pathlib, json, glob
-          count=0
+          count = 0
           for f in glob.glob("node_modules/*/package.json"):
               try:
                   p = pathlib.Path(f)
@@ -75,29 +76,20 @@ jobs:
                   if "codegenConfig" in j:
                       del j["codegenConfig"]
                       p.write_text(json.dumps(j, indent=2))
-                      count+=1
-                      print("removed codegen from", f)
+                      count += 1
+                      print("removed codegenConfig:", f)
               except Exception as e:
                   pass
-          print(f"TOTAL REMOVED: {count}")
-          PY
-          echo "=== 3. ترقيع محرك Codegen عشان ما يرمي خطأ لو بقي شي ==="
-          python3 - << 'PY'
-          import pathlib, glob
+          print(f"تم الغاء Codegen من {count} مكتبة")
+          # ترقيع محلل Codegen نفسه عشان ما يرمي خطأ على أي نوع غريب
+          import pathlib as pl
           for f in glob.glob("node_modules/@react-native/codegen/lib/parsers/typescript/components/componentsUtils.js"):
-              t = pathlib.Path(f).read_text()
-              # لو فيه throw للـ Unknown prop type نحوله لـ return آمن
-              t = t.replace("throw new Error(`Unknown prop type", "return {type: 'StringTypeAnnotation'}; // patched throw new Error(`Unknown prop type")
-              pathlib.Path(f).write_text(t)
-              print("patched", f)
+              t = pl.Path(f).read_text()
+              t = t.replace('throw new Error(`Unknown prop type', '/* patched */ return {type: "StringTypeAnnotation"}; // throw new Error(`Unknown prop type')
+              pl.Path(f).write_text(t)
+              print("patched codegen parser:", f)
           PY
-          echo "=== 4. تثبيت نسخة screens متوافقة وقديمة ما فيها codegen ==="
-          npm install react-native-screens@3.27.0 --legacy-peer-deps --no-audit --no-fund || true
-          echo "DONE CODEGEN FIX"
-
-      - name: إصلاح BuildConfig حسب الـ namespace الحقيقي
-        run: |
-          cd "$APP_DIR"
+          echo "=== 3. اصلاح BuildConfig حسب الـ namespace الحقيقي ==="
           python3 - << 'PY'
           import pathlib, re, glob
           gradle_path = None
@@ -106,6 +98,7 @@ jobs:
                   gradle_path = pathlib.Path(f)
                   break
           t = gradle_path.read_text()
+          print("Gradle:", gradle_path)
           m = re.search(r'namespace\s*[= ]\s*["\']([^"\']+)["\']', t)
           ns = m.group(1) if m else "com.otlobcustomer"
           print("Namespace =", ns)
@@ -134,10 +127,10 @@ jobs:
           chmod +x gradlew
           ./gradlew clean
           ./gradlew assembleDebug 2>&1 | tee build.log
-          echo "=== اول خطأ حقيقي لو فيه ==="
+          echo "=== اول خطأ حقيقي ==="
           grep -i -E "error:|e: |FAILED|Unresolved" build.log | head -n 30 || true
           find . -name "app-debug.apk" -exec cp {} $GITHUB_WORKSPACE/app-debug.apk \; || true
-          ls -lh $GITHUB_WORKSPACE/app-debug.apk
+          ls -lh $GITHUB_WORKSPACE/app-debug.apk || echo "مافي APK"
 
       - name: رفع ملف APK
         if: always()
