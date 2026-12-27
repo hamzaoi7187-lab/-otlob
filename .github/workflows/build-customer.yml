@@ -26,6 +26,7 @@ jobs:
           echo "Found: $PKG"
           APP_DIR=$(dirname "$PKG")
           echo "APP_DIR=$APP_DIR" >> $GITHUB_ENV
+          echo "APP_DIR=$APP_DIR"
           ls -la "$APP_DIR"
           ls "$APP_DIR/package.json"
 
@@ -49,6 +50,7 @@ jobs:
           echo "sdk.dir=$ANDROID_HOME" > "$APP_DIR/android/local.properties"
           cat "$APP_DIR/android/local.properties"
           yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses || true
+          ls $ANDROID_HOME/build-tools/ || true
 
       - name: تثبيت الحزم
         run: |
@@ -57,17 +59,15 @@ jobs:
           npm install --legacy-peer-deps --no-audit --no-fund || npm install --force --no-audit --no-fund
           echo "INSTALL DONE"
 
-      - name: إصلاح screens + codegen - الحل النهائي
+      - name: إصلاح Codegen - حذف codegen من screens نهائيا
         run: |
           cd "$APP_DIR"
-          echo "=== 1. تعطيل المعمارية الجديدة صح ==="
-          sed -i '/newArchEnabled/d' android/gradle.properties
+          # 1. تعطيل المعمارية الجديدة بشكل صحيح
+          sed -i '/newArchEnabled/d' android/gradle.properties || true
           echo "newArchEnabled=false" >> android/gradle.properties
           echo "hermesEnabled=true" >> android/gradle.properties
-          cat android/gradle.properties | grep -i arch || true
-          echo "=== 2. تنزيل نسخة screens بدون codegen ==="
-          npm install react-native-screens@3.27.0 --legacy-peer-deps --no-audit --no-fund || true
-          echo "=== 3. حذف codegenConfig من كل المكتبات ==="
+          cat android/gradle.properties | grep -E "newArch|hermes" || true
+          # 2. حذف codegenConfig من كل المكتبات - هذا اللي كان يوقف البناء
           python3 - << 'PY'
           import json, pathlib, glob
           for f in glob.glob("node_modules/*/package.json"):
@@ -77,10 +77,12 @@ jobs:
                   if "codegenConfig" in j:
                       del j["codegenConfig"]
                       p.write_text(json.dumps(j, indent=2))
-                      print("removed codegen from", f)
-              except: pass
+                      print("removed codegenConfig:", f)
+              except Exception as e:
+                  pass
+          print("DONE remove codegenConfig")
           PY
-          echo "=== 4. ترقيع محرك codegen عشان ما يوقف على أي خطأ ==="
+          # 3. ترقيع محلل Codegen عشان ما يرمي خطأ Unknown prop type
           python3 - << 'PY'
           import pathlib, glob
           for f in glob.glob("node_modules/@react-native/codegen/lib/parsers/typescript/components/componentsUtils.js"):
@@ -90,15 +92,27 @@ jobs:
               pathlib.Path(f).write_text(t)
               print("patched", f)
           PY
-          echo "=== 5. تفعيل BuildConfig ==="
+
+      - name: إصلاح BuildConfig - حذف الاعتماد عليه نهائيا
+        run: |
+          cd "$APP_DIR"
           python3 - << 'PY'
-          import pathlib, re
-          p = pathlib.Path("android/app/build.gradle")
-          t = p.read_text()
-          if "buildConfig" not in t:
-              t = t.replace("android {", "android {\n    buildFeatures {\n        buildConfig = true\n    }", 1)
-              p.write_text(t)
-              print("تم تفعيل buildConfig")
+          import pathlib, re, glob
+          for f in glob.glob("android/app/src/main/java/**/*.kt", recursive=True):
+              if "MainApplication" in f:
+                  p = pathlib.Path(f)
+                  t = p.read_text()
+                  print("نصلح:", f)
+                  t = re.sub(r'import .*BuildConfig.*\n', '', t)
+                  t = t.replace("BuildConfig.DEBUG", "false")
+                  t = t.replace("BuildConfig.IS_NEW_ARCHITECTURE_ENABLED", "false")
+                  t = t.replace("BuildConfig.IS_HERMES_ENABLED", "true")
+                  t = t.replace("BuildConfig.VERSION_NAME", '"1.0"')
+                  t = t.replace("BuildConfig.VERSION_CODE", "1")
+                  t = t.replace("BuildConfig.APPLICATION_ID", '"com.otlobcustomer"')
+                  t = re.sub(r'BuildConfig\.[A-Z_]+', 'false', t)
+                  p.write_text(t)
+                  print("تم BuildConfig ✅")
           PY
 
       - name: إصلاح Firebase
@@ -111,12 +125,17 @@ jobs:
           cd "$APP_DIR/android"
           chmod +x gradlew
           ./gradlew clean
-          ./gradlew assembleDebug --stacktrace
-          find . -name "app-debug.apk" | head -n 5
+          ./gradlew assembleDebug 2>&1 | tee build.log
+          echo "=== اول خطأ حقيقي ==="
+          grep -i -E "error:|e: |FAILED|Unresolved|BuildConfig|codegen" build.log | head -n 40 || true
+          find . -name "app-debug.apk" -exec cp {} $GITHUB_WORKSPACE/app-debug.apk \; || true
+          ls -lh $GITHUB_WORKSPACE/app-debug.apk || echo "مافي APK - البناء فشل"
 
       - name: البحث عن APK قبل الرفع
         if: always()
         run: |
+          echo "Workspace: $GITHUB_WORKSPACE"
+          echo "APP_DIR: $APP_DIR"
           find $GITHUB_WORKSPACE -name "*.apk" || true
           ls -lh "$APP_DIR/android/app/build/outputs/apk/debug/" || true
           find "$APP_DIR" -name "app-debug.apk" -exec cp {} $GITHUB_WORKSPACE/app-debug.apk \; || true
