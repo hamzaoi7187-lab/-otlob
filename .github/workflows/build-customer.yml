@@ -1,4 +1,4 @@
-name: otlob APK - بناء العميل
+name: otlob ZIP - بناء التطبيق
 
 on:
   workflow_dispatch:
@@ -10,103 +10,105 @@ jobs:
       - name: تجهيز المشروع
         uses: actions/checkout@v4
 
-      - name: فك الضغط والبحث عن المشروع
+      - name: فك الضغط
         run: |
           ls -la
-          for f in *.zip; do [ -f "$f" ] && unzip -o "$f" && rm "$f"; done
-          echo "APP_DIR=$(find . -maxdepth 4 -name package.json | head -n 1 | xargs dirname)" >> $GITHUB_ENV
-          echo "APP_DIR=$APP_DIR"
-          ls -la $APP_DIR
+          ZIP_FILE=$(find . -maxdepth 2 -name "*.zip" | head -n 1)
+          echo "ZIP_FOUND=$ZIP_FILE" >> $GITHUB_ENV
+          echo "وجدت: $ZIP_FILE"
+          if [ -n "$ZIP_FILE" ]; then
+            unzip -o "$ZIP_FILE" -d extracted
+            rm "$ZIP_FILE"
+          fi
+          ls -la
+          ls -la extracted || true
+          # نحدد مجلد التطبيق
+          if [ -f "extracted/package.json" ]; then
+            echo "APP_DIR=extracted" >> $GITHUB_ENV
+          elif [ -f "package.json" ]; then
+            echo "APP_DIR=." >> $GITHUB_ENV
+          else
+            APP=$(find extracted -maxdepth 3 -name "package.json" | head -n 1 | xargs dirname)
+            echo "APP_DIR=$APP" >> $GITHUB_ENV
+          fi
+          echo "APP_DIR = ${{ env.APP_DIR }}"
+          ls -la ${{ env.APP_DIR }} || ls -la extracted
 
       - name: إعداد Node
         uses: actions/setup-node@v4
         with:
-          node-version: '18'
+          node-version: 18
 
       - name: إعداد Java
         uses: actions/setup-java@v4
         with:
-          distribution: 'temurin'
-          java-version: '17'
+          distribution: temurin
+          java-version: 17
 
       - name: إعداد Android SDK
         uses: android-actions/setup-android@v3
 
       - name: تثبيت الحزم
         run: |
-          cd $APP_DIR
+          cd ${{ env.APP_DIR }}
           npm install --legacy-peer-deps
 
-      - name: إصلاح Codegen والشاشات
+      - name: إصلاح Codegen + Screens
         run: |
-          cd $APP_DIR
-          # 1. حذف codegenConfig اللي يسبب الخطأ
-          node -e "
-          const fs=require('fs');
-          let p=JSON.parse(fs.readFileSync('package.json','utf8'));
-          if(p.codegenConfig) delete p.codegenConfig;
-          fs.writeFileSync('package.json', JSON.stringify(p,null,2));
-          console.log('codegenConfig removed');
-          "
-          # 2. تثبيت نسخة شاشات متوافقة
-          npm install react-native-screens@3.37.0 --legacy-peer-deps || true
-          # 3. إصلاح ملف android/build.gradle
-          sed -i 's/newArchEnabled=true/newArchEnabled=false/g' android/gradle.properties || true
+          cd ${{ env.APP_DIR }}
+          # 1. حذف codegenConfig من package.json
+          node -e "const fs=require('fs'); let p=JSON.parse(fs.readFileSync('package.json','utf8')); if(p.codegenConfig) delete p.codegenConfig; fs.writeFileSync('package.json', JSON.stringify(p,null,2)); console.log('تم حذف codegenConfig');"
+          # 2. تثبيت نسخة شغالة من react-native-screens
+          npm install react-native-screens@3.29.0 --legacy-peer-deps || true
+          # 3. تعطيل New Architecture
           echo "newArchEnabled=false" >> android/gradle.properties
-          # 4. إصلاح ملفات parser إذا موجودة
-          find node_modules/react-native-codegen -type f -name "*.js" -exec sed -i 's/getPropertyType/parsePropertyType/g' {} \; || true
-          echo "Codegen fixed"
+          echo "hermesEnabled=true" >> android/gradle.properties
+          cat android/gradle.properties
 
       - name: إصلاح BuildConfig
         run: |
-          cd $APP_DIR
-          # استبدال BuildConfig.IS_NEW_ARCHITECTURE_ENABLED بـ false
-          grep -r "BuildConfig" android/app/src --include="*.java" --include="*.kt" -l | xargs sed -i 's/BuildConfig\.IS_NEW_ARCHITECTURE_ENABLED/false/g' || true
-          grep -r "BuildConfig" android/app/src --include="*.java" --include="*.kt" -l | xargs sed -i 's/BuildConfig\.DEBUG/true/g' || true
-          echo "BuildConfig fixed"
+          cd ${{ env.APP_DIR }}
+          # استبدال كل استخدام BuildConfig بـ BuildConfig من التطبيق نفسه
+          find android/app/src -type f -name "*.java" -o -name "*.kt" | xargs sed -i 's/import com.facebook.react.BuildConfig;/import com.otlob.BuildConfig;/g' || true
+          find android/app/src -type f -name "*.java" -o -name "*.kt" | xargs sed -i 's/BuildConfig\.DEBUG/true/g' || true
+          echo "تم إصلاح BuildConfig"
 
       - name: إصلاح Firebase
         run: |
-          cd $APP_DIR
-          # حذف google-services.json الفارغ أو التالف
-          if [ -f android/app/google-services.json ]; then
-            if ! grep -q "project_info" android/app/google-services.json; then
-              rm android/app/google-services.json
-              echo "removed bad google-services.json"
-            fi
+          cd ${{ env.APP_DIR }}
+          if [ ! -f "android/app/google-services.json" ]; then
+            echo '{"project_info":{"project_number":"000000000000","project_id":"otlob-dummy","storage_bucket":"otlob-dummy.appspot.com"},"client":[{"client_info":{"mobilesdk_app_id":"1:000000000000:android:0000000000000000","android_client_info":{"package_name":"com.otlob"}},"api_key":[{"current_key":"dummy"}],"services":{"appinvite_service":{"other_platform_oauth_client":[]}}}]}' > android/app/google-services.json
+            echo "تم إنشاء google-services.json وهمي"
           fi
-          # تعطيل google-services إذا ما فيه ملف
-          if [ ! -f android/app/google-services.json ]; then
-            sed -i "/com.google.gms.google-services/d" android/build.gradle || true
-            sed -i "/google-services/d" android/app/build.gradle || true
-            echo "google-services disabled"
-          fi
+          ls -la android/app/google-services.json
 
       - name: إنشاء ملف APK
         run: |
-          cd $APP_DIR/android
+          cd ${{ env.APP_DIR }}
+          cd android
           chmod +x gradlew
           ./gradlew assembleDebug --stacktrace
 
       - name: البحث عن APK
         run: |
-          cd $APP_DIR
+          cd ${{ env.APP_DIR }}
           echo "=== البحث عن APK ==="
-          find . -name "*.apk" -type f
-          ls -lh android/app/build/outputs/apk/debug/ || true
+          find android -name "*.apk" -type f
+          find . -name "*.apk" -type f | head -n 20
 
-      - name: رفع ملف APK
+      - name: عمل ملف ZIP
+        run: |
+          cd ${{ env.APP_DIR }}
+          APK=$(find . -name "*.apk" -type f | head -n 1)
+          echo "APK = $APK"
+          cp "$APK" ./app-debug.apk
+          zip -j otlob-app.zip app-debug.apk
+          ls -lh otlob-app.zip
+          echo "تم عمل ZIP بنجاح"
+
+      - name: رفع ملف ZIP
         uses: actions/upload-artifact@v4
         with:
-          name: otlob-apk
-          path: "**/*.apk"
+          name: otlob-app-zip
+          path: ${{ env.APP_DIR }}/otlob-app.zip
           if-no-files-found: error
-
-      - name: نشر APK للتنزيل المباشر
-        uses: softprops/action-gh-release@v2
-        if: success()
-        with:
-          tag_name: build-${{ github.run_number }}
-          name: Otlob APK Build ${{ github.run_number }}
-          files: "**/*.apk"
-          fail_on_unmatched_files: false
