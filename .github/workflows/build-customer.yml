@@ -1,4 +1,4 @@
-name: Build APK
+name: Android Build APK
 
 on:
   push:
@@ -8,6 +8,9 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
 
     steps:
       - name: Checkout
@@ -24,26 +27,22 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-        with:
-          api-level: 34
-          build-tools: 34.0.0
-          cmake: 3.22.1
-
-      - name: Accept Android Licenses
+      - name: Setup Android SDK - Use Preinstalled + Accept Licenses
         run: |
-          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses || true
-          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses > /dev/null || true
+          echo "ANDROID_HOME=/usr/local/lib/android/sdk" >> $GITHUB_ENV
+          echo "ANDROID_SDK_ROOT=/usr/local/lib/android/sdk" >> $GITHUB_ENV
+          echo "sdk.dir=/usr/local/lib/android/sdk" > android/local.properties
+          cat android/local.properties
+          yes | /usr/local/lib/android/sdk/cmdline-tools/latest/bin/sdkmanager --licenses || true
+          /usr/local/lib/android/sdk/cmdline-tools/latest/bin/sdkmanager "platform-tools" "platforms;android-34" "build-tools;34.0.0" || true
 
       - name: Install dependencies
         run: npm install --legacy-peer-deps
 
-      - name: Fix screens to 4.x - keep Kotlin working
-        run: |
-          npm install react-native-screens@4.10.0 react-native-safe-area-context@4.14.1 --legacy-peer-deps
+      - name: Keep screens 4.x - Do not downgrade to 3.29.0
+        run: npm install react-native-screens@4.10.0 react-native-safe-area-context@4.14.1 --legacy-peer-deps
 
-      - name: Restore google-services.json from Secrets
+      - name: Setup google-services.json from Secret
         run: |
           if [ -n "${{ secrets.GOOGLE_SERVICES_JSON }}" ]; then
             echo "${{ secrets.GOOGLE_SERVICES_JSON }}" > /tmp/gs.txt
@@ -53,19 +52,12 @@ jobs:
               cp /tmp/gs.txt android/app/google-services.json
               echo "copied raw google-services.json"
             fi
-            ls -lh android/app/google-services.json
+            ls -l android/app/google-services.json
           else
             echo "No GOOGLE_SERVICES_JSON secret, skipping"
           fi
 
-      - name: Create local.properties - auto ANDROID_HOME
-        run: |
-          echo "sdk.dir=$ANDROID_HOME" > android/local.properties
-          echo "ANDROID_HOME=$ANDROID_HOME" >> $GITHUB_ENV
-          echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> $GITHUB_ENV
-          cat android/local.properties
-
-      - name: Fix Codegen Unknown prop type
+      - name: Fix Codegen Unknown prop type - GlassEffect detents frame Presentation
         run: |
           node -e "
           const fs=require('fs');
@@ -82,20 +74,20 @@ jobs:
           });
           "
 
-      - name: Fix buildFeatures buildConfig
+      - name: Fix BuildConfig buildFeatures
         run: |
           node -e "
           const fs=require('fs');
-          const p='android/app/build.gradle';
-          let c=fs.readFileSync(p,'utf8');
+          const f='android/app/build.gradle';
+          let c=fs.readFileSync(f,'utf8');
           if(!c.includes('buildConfig = true')){
             if(c.includes('buildFeatures')){
               c=c.replace(/buildFeatures\s*\{[^}]*\}/, 'buildFeatures { buildConfig = true }');
             } else {
               c=c.replace(/android\s*\{/, 'android {\n    buildFeatures {\n        buildConfig = true\n    }');
             }
-            fs.writeFileSync(p,c);
-            console.log('buildFeatures fixed');
+            fs.writeFileSync(f,c);
+            console.log('patched buildFeatures');
           } else {
             console.log('buildFeatures already ok');
           }
