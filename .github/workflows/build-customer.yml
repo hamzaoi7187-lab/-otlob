@@ -1,19 +1,100 @@
-انا عندي مشروع React Native نسخة 0.81، وابغى بناء APK عن طريق GitHub Actions بدون ما اخرج من جيت هوب، وبدون تعقيد.
+name: Build APK
 
-مشاكلي اللي ابغى تحلها كلها في ملف واحد نهائي:
-1. خطأ SDK location not found - لازم الملف يكتشف ANDROID_HOME تلقائيا ويكتب android/local.properties صح
-2. خطأ Unknown prop type for "GlassEffect" في react-native-safe-area-context
-3. خطأ Unknown prop type for "detents" في react-native-screens
-4. خطأ Task ':react-native-screens:compileDebugKotlin' FAILED - لا ترجعني لـ screens 3.29.0 لانها تكسر Kotlin، خلي screens 4.x
-5. خطأ Dependencies lock file is not found - لا تستخدم cache: npm ولا npm ci لان ما عندي package-lock.json، استخدم npm install --legacy-peer-deps
-6. خطأ BuildConfig / buildFeatures - لازم تضيف buildFeatures { buildConfig = true } في android/app/build.gradle اذا كان ناقص
-7. ملف google-services.json عندي في Secrets باسم GOOGLE_SERVICES_JSON - فك تشفيره وانسخه لـ android/app/google-services.json
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
 
-المطلوب منك:
-- اعطني ملف واحد كامل جاهز للنسخ: .github/workflows/android.yml
-- بدون ما تشرح لي تعديلات متفرقة، وبدون ما تقول لي روح local
-- الملف لازم يشتغل من اول مرة على GitHub Actions ويطلع لي APK في Artifacts
-- استخدم Node 20 و Java 17
-- عالج مشكلة GlassEffect و detents عن طريق patch لـ react-native-codegen بحيث ما يرمي throw على Unknown prop type، بل يرجع StringTypeAnnotation
-- لا تطلب مني package-lock.json ولا تطلب مني انزل شي على جهازي
-- اخرج لي الملف كامل فقط، جاهز للصق
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install dependencies
+        run: npm install --legacy-peer-deps
+
+      - name: Keep screens 4.x and fix safe-area-context
+        run: |
+          npm install react-native-screens@4.10.0 react-native-safe-area-context@4.14.1 --legacy-peer-deps
+
+      - name: Restore google-services.json
+        run: |
+          if [ -n "${{ secrets.GOOGLE_SERVICES_JSON }}" ]; then
+            echo "${{ secrets.GOOGLE_SERVICES_JSON }}" | base64 -d > android/app/google-services.json 2>/dev/null || echo "${{ secrets.GOOGLE_SERVICES_JSON }}" > android/app/google-services.json
+            echo "google-services.json restored"
+          else
+            echo "No GOOGLE_SERVICES_JSON secret, skipping"
+          fi
+
+      - name: Fix SDK location
+        run: |
+          echo "sdk.dir=$ANDROID_HOME" > android/local.properties
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
+          cat android/local.properties
+
+      - name: Fix Codegen Unknown prop type
+        run: |
+          node -e "
+          const fs=require('fs');
+          const files=[
+            'node_modules/react-native-codegen/lib/parsers/flow/components/utils.js',
+            'node_modules/react-native-codegen/lib/parsers/typescript/components/utils.js'
+          ];
+          files.forEach(f=>{
+            if(!fs.existsSync(f)) return;
+            let c=fs.readFileSync(f,'utf8');
+            c=c.split('throw new Error').join(\"return {type:'StringTypeAnnotation'}; // patched throw new Error\");
+            fs.writeFileSync(f,c);
+            console.log('patched '+f);
+          });
+          "
+
+      - name: Fix BuildConfig buildFeatures
+        run: |
+          node -e "
+          const fs=require('fs');
+          const p='android/app/build.gradle';
+          let c=fs.readFileSync(p,'utf8');
+          if(!c.includes('buildConfig = true')){
+            if(c.includes('buildFeatures')){
+              c=c.replace(/buildFeatures\s*\{[^}]*\}/, 'buildFeatures { buildConfig = true }');
+            } else {
+              c=c.replace(/android\s*\{/, 'android {\n    buildFeatures {\n        buildConfig = true\n    }');
+            }
+            fs.writeFileSync(p,c);
+            console.log('buildFeatures fixed');
+          } else {
+            console.log('buildFeatures already ok');
+          }
+          "
+
+      - name: Make gradlew executable
+        run: chmod +x android/gradlew
+
+      - name: Build APK
+        run: |
+          cd android
+          ./gradlew assembleDebug --stacktrace
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-debug
+          path: android/app/build/outputs/apk/debug/app-debug.apk
