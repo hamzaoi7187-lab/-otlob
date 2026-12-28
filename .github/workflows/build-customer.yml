@@ -2,7 +2,7 @@ name: Build APK
 
 on:
   push:
-    branches: [ main ]
+    branches: [main]
   workflow_dispatch:
 
 jobs:
@@ -23,33 +23,54 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      - name: Setup Android SDK Path
+      - name: Detect project folder
+        run: |
+          echo "=== Listing repo ==="
+          ls -la
+          echo "=== Find package.json ==="
+          FOUND=$(find . -maxdepth 3 -name "package.json" -not -path "*/node_modules/*" | head -n 1)
+          echo "FOUND=$FOUND"
+          DIR=$(dirname "$FOUND")
+          if [ "$DIR" = "." ]; then DIR="."; fi
+          echo "PROJECT_DIR=$DIR" >> $GITHUB_ENV
+          echo "Project dir is: $DIR"
+          ls -la "$DIR"
+
+      - name: Setup Android SDK path and local.properties
         run: |
           echo "ANDROID_HOME=/usr/local/lib/android/sdk" >> $GITHUB_ENV
           echo "ANDROID_SDK_ROOT=/usr/local/lib/android/sdk" >> $GITHUB_ENV
-          mkdir -p android
-          echo "sdk.dir=/usr/local/lib/android/sdk" > android/local.properties
-          cat android/local.properties
+          mkdir -p "$PROJECT_DIR/android"
+          echo "sdk.dir=/usr/local/lib/android/sdk" > "$PROJECT_DIR/android/local.properties"
+          cat "$PROJECT_DIR/android/local.properties"
           yes | /usr/local/lib/android/sdk/cmdline-tools/latest/bin/sdkmanager --licenses || true
 
       - name: Install dependencies
+        working-directory: ${{ env.PROJECT_DIR }}
         run: npm install --legacy-peer-deps
 
-      - name: Keep screens on 4.x - No 3.29.0
+      - name: Fix screens to 4.x - keep Kotlin working
+        working-directory: ${{ env.PROJECT_DIR }}
         run: npm install react-native-screens@4.10.0 react-native-safe-area-context@4.14.1 --legacy-peer-deps
 
-      - name: Decode google-services.json from Secret
+      - name: Decode google-services.json
         run: |
-          mkdir -p android/app
-          if echo "${{ secrets.GOOGLE_SERVICES_JSON }}" | base64 -d > android/app/google-services.json 2>/dev/null; then
-            echo "decoded as base64"
+          if [ -n "${{ secrets.GOOGLE_SERVICES_JSON }}" ]; then
+            mkdir -p "$PROJECT_DIR/android/app"
+            echo "${{ secrets.GOOGLE_SERVICES_JSON }}" > /tmp/gs.txt
+            if base64 -d /tmp/gs.txt > "$PROJECT_DIR/android/app/google-services.json" 2>/dev/null && grep -q "project_info" "$PROJECT_DIR/android/app/google-services.json"; then
+              echo "decoded as base64"
+            else
+              echo "${{ secrets.GOOGLE_SERVICES_JSON }}" > "$PROJECT_DIR/android/app/google-services.json"
+              echo "saved as raw json"
+            fi
+            ls -lh "$PROJECT_DIR/android/app/google-services.json"
           else
-            echo "${{ secrets.GOOGLE_SERVICES_JSON }}" > android/app/google-services.json
-            echo "saved as raw json"
+            echo "No GOOGLE_SERVICES_JSON secret, skipping"
           fi
-          ls -lh android/app/google-services.json
 
       - name: Fix Codegen Unknown prop type
+        working-directory: ${{ env.PROJECT_DIR }}
         run: |
           node -e "
           const fs=require('fs');
@@ -68,33 +89,38 @@ jobs:
 
       - name: Fix BuildConfig buildFeatures
         run: |
-          node -e "
-          const fs=require('fs');
-          let p='android/app/build.gradle';
-          let c=fs.readFileSync(p,'utf8');
-          if(!c.includes('buildConfig = true')){
-            if(c.includes('buildFeatures')){
-              c=c.replace(/buildFeatures\s*\{/, 'buildFeatures { buildConfig = true');
-            } else {
-              c=c.replace(/android\s*\{/, 'android { buildFeatures { buildConfig = true }');
-            }
-            fs.writeFileSync(p,c);
-            console.log('buildFeatures fixed');
-          } else {
-            console.log('buildFeatures already ok');
-          }
-          "
+          FILE="$PROJECT_DIR/android/app/build.gradle"
+          if [ -f "$FILE" ]; then
+            if ! grep -q "buildConfig" "$FILE"; then
+              node -e "
+              const fs=require('fs');
+              let p=process.env.FILE;
+              let c=fs.readFileSync(p,'utf8');
+              c=c.replace(/buildFeatures\s*\{[^}]*\}/, 'buildFeatures { buildConfig = true }');
+              if(!c.includes('buildConfig = true')){
+                c=c.replace(/android\s*\{/, 'android {\n    buildFeatures {\n        buildConfig = true\n    }');
+              }
+              fs.writeFileSync(p,c);
+              console.log('patched buildFeatures');
+              " 
+            else
+              echo "buildConfig already exists"
+            fi
+          else
+            echo "build.gradle not found at $FILE"
+          fi
+        env:
+          FILE: ${{ env.PROJECT_DIR }}/android/app/build.gradle
 
-      - name: Make gradlew executable
-        run: chmod +x android/gradlew
+      - name: Grant gradlew permission
+        run: chmod +x "$PROJECT_DIR/android/gradlew"
 
       - name: Build APK
-        run: |
-          cd android
-          ./gradlew assembleDebug --stacktrace
+        working-directory: ${{ env.PROJECT_DIR }}/android
+        run: ./gradlew assembleDebug --stacktrace
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: app-debug
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          path: ${{ env.PROJECT_DIR }}/android/app/build/outputs/apk/debug/app-debug.apk
