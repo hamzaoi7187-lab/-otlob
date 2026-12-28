@@ -26,27 +26,43 @@ jobs:
 
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          api-level: 34
+          build-tools: 34.0.0
+          cmake: 3.22.1
+
+      - name: Accept Android Licenses
+        run: |
+          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses || true
+          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses > /dev/null || true
 
       - name: Install dependencies
         run: npm install --legacy-peer-deps
 
-      - name: Keep screens 4.x and fix safe-area-context
+      - name: Fix screens to 4.x - keep Kotlin working
         run: |
           npm install react-native-screens@4.10.0 react-native-safe-area-context@4.14.1 --legacy-peer-deps
 
-      - name: Restore google-services.json
+      - name: Restore google-services.json from Secrets
         run: |
           if [ -n "${{ secrets.GOOGLE_SERVICES_JSON }}" ]; then
-            echo "${{ secrets.GOOGLE_SERVICES_JSON }}" | base64 -d > android/app/google-services.json 2>/dev/null || echo "${{ secrets.GOOGLE_SERVICES_JSON }}" > android/app/google-services.json
-            echo "google-services.json restored"
+            echo "${{ secrets.GOOGLE_SERVICES_JSON }}" > /tmp/gs.txt
+            if echo "${{ secrets.GOOGLE_SERVICES_JSON }}" | base64 -d > android/app/google-services.json 2>/dev/null; then
+              echo "decoded base64 google-services.json"
+            else
+              cp /tmp/gs.txt android/app/google-services.json
+              echo "copied raw google-services.json"
+            fi
+            ls -lh android/app/google-services.json
           else
             echo "No GOOGLE_SERVICES_JSON secret, skipping"
           fi
 
-      - name: Fix SDK location
+      - name: Create local.properties - auto ANDROID_HOME
         run: |
           echo "sdk.dir=$ANDROID_HOME" > android/local.properties
-          echo "sdk.dir=$ANDROID_HOME" > local.properties
+          echo "ANDROID_HOME=$ANDROID_HOME" >> $GITHUB_ENV
+          echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> $GITHUB_ENV
           cat android/local.properties
 
       - name: Fix Codegen Unknown prop type
@@ -66,7 +82,7 @@ jobs:
           });
           "
 
-      - name: Fix BuildConfig buildFeatures
+      - name: Fix buildFeatures buildConfig
         run: |
           node -e "
           const fs=require('fs');
